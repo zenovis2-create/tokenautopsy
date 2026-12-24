@@ -78,7 +78,27 @@ and malformed JSON lines. Demo reports use `scan: null`, not fake scan counts.
 An opened file can still have read errors. Tables and the TUI mark scans with
 I/O or JSON errors as `partial input`. No detected errors is **not** a claim
 of complete coverage: valid but unsupported event shapes, deleted history,
-other devices, and fork duplication are not certified by these counters.
+other devices, and Codex fork duplication are not certified by these counters.
+
+### What is counted
+
+Claude Code writes one API response as several log lines (one per content
+block), each repeating the same usage, and resumed or forked sessions can copy
+earlier messages into a new file. burnrate counts each response once per scan,
+identified by message id plus request id, across all scanned files:
+
+- if copies disagree, the one with the most output tokens is kept, not summed
+- a response found in several files belongs to the earliest-started file; a file
+  that only repeats other files is not listed as a session
+- lines without a message id cannot be matched and are counted individually
+- `Read` calls are counted once per tool-use id
+
+`scan.duplicate_usage_records` reports how many repeated usage records were
+skipped, and `scan.files_fully_duplicated` how many files held nothing new.
+Version 0.3.0 summed every line and overstated Claude usage.
+
+Codex sessions use the last cumulative total in each rollout file. Totals
+repeated across forked Codex threads are **not** deduplicated.
 
 ## What it shows
 
@@ -125,15 +145,27 @@ choose burnrate when a small native binary and focused drill-down are the goal.
 
 ## Accuracy and privacy
 
-Costs are estimates from a small hardcoded price table, not invoice data. Log
+Costs are estimates from a small hardcoded price table, last reviewed on
+2026-12-24 against the [Claude](https://platform.claude.com/docs/en/about-claude/pricing)
+and [OpenAI](https://developers.openai.com/api/docs/pricing) price pages, not
+invoice data. Current prices apply to all recorded usage, including usage from
+before a price change. Log
 formats and provider prices change; verify important numbers against your bill.
-Recognized models use model-specific standard API rates. Unrecognized usage
+Recognized models use model-specific standard API rates, matched on the exact
+family and version; release dates and suffixes such as `[1m]` are ignored.
+Unrecognized usage
 remains unpriced instead of borrowing another model's rate. Table and TUI rows
 use `+?` to mark unknown cost alongside the known subtotal; `$0.00+?` does not
 mean free. Malformed records are counted and skipped, never used to infer a
 model price. Claude sessions that switch models are priced per model and display the
 model responsible for the most tokens. Codex rollout files may repeat
 cumulative totals across forked threads.
+
+Claude five-minute and one-hour cache writes are priced separately; writes the
+log does not label use the five-minute rate. Haiku 5.5 prompt-size tiers are
+decided per request. Codex is priced from cumulative totals at the short-context
+rate, so **long-context surcharges (request input above 272,000 tokens) are not
+included**, and Codex cache writes use the 30-minute rate.
 
 Parsing happens locally; burnrate has no telemetry and no network client.
 
