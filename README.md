@@ -10,14 +10,58 @@ visible; these are local estimates, not your bill.
 
 ![burnrate terminal demo](assets/demo.gif)
 
-_Recorded from the real TUI with the built-in synthetic dataset; no user logs
-are shown._
+_Recorded from the real TUI of version 0.3.0 with its synthetic dataset; no user
+logs are shown._
 
 | | |
 |---|---|
 | **Install** | `cargo install --git https://github.com/zenovis2-create/burnrate` (or [prebuilt binaries](https://github.com/zenovis2-create/burnrate/releases/latest)) |
 | **Privacy** | local-only — no telemetry, no network calls, logs never leave your machine |
 | **License** | MIT, zero runtime dependencies |
+
+## Two questions it answers
+
+**What did stepping away cost?** Claude keeps a prompt cache for an hour or five
+minutes. Come back later and your history is written again at the write rate
+instead of being read at the much cheaper read rate.
+
+```text
+$ burnrate --demo breaks
+You came back to a cold cache 7 times in sessions active in the last 7 days.
+Estimated extra: $4.98 (24% of known Claude cost).
+
+WHEN (UTC)       AWAY  CACHE   REBUILT      EXTRA  SESSION   PROJECT
+12-24 05:16   13h 26m     1h      237K      $1.85  7f3c91d2  checkout
+12-23 14:29    3h 11m     1h      168K      $1.31  7f3c91d2  checkout
+12-23 10:03    1h 14m     1h      105K      $0.82  7f3c91d2  checkout
+12-23 05:36       17m     5m      149K      $0.36  b28e60af  dashboard
+...
+```
+
+**Why did one session get expensive?** Pass a rank or an id prefix from
+`burnrate report`, or nothing for the most expensive session.
+
+```text
+$ burnrate --demo autopsy
+Session 7f3c91d2 (checkout) cost an estimated $14.95, 54% of the known total.
+rank 1 of 5 | claude | 168 responses | 23h 17m from first to last activity
+
+WHERE IT WENT           TOKENS        COST  SHARE
+cache writes              798K       $6.39    43%  #################
+  of which cold cache     510K       $3.98    27%  extra cost of 3 breaks
+cache reads              26.1M       $5.22    35%  ##############
+output                    167K       $3.34    22%  #########
+fresh input                669       $0.00    <1%  #
+...
+RE-READ FILES                   READS  SAME RANGE, NO EDIT BETWEEN
+package-lock.json                  12  11
+cart.ts                             9  4
+payment.ts                          8  2
+...
+What drove it: rebuilding an expired cache after 3 breaks added 27% of the known cost ($3.98).
+```
+
+Both examples are shortened output for synthetic data.
 
 ## Install
 
@@ -39,10 +83,18 @@ burnrate --demo report
 ```sh
 burnrate report            # sessions ranked by estimated cost
 burnrate report --json     # machine-readable report
+burnrate breaks            # what coming back to an expired prompt cache cost
+burnrate autopsy           # why the most expensive session cost that much
+burnrate autopsy 7f3c91d2  # ... or another one, by id prefix or rank
+burnrate report --redact   # neutral project, file and session names, for sharing
 burnrate tui               # interactive terminal dashboard
 burnrate --days 30         # widen the window
 burnrate --demo tui        # try it with synthetic, privacy-safe data
 ```
+
+`--redact` works with every command, JSON and the TUI. It replaces project, file
+and session names with labels such as `project-1` and `file-1.rs`; model names,
+times and amounts stay.
 
 burnrate automatically reads:
 
@@ -80,6 +132,23 @@ I/O or JSON errors as `partial input`. No detected errors is **not** a claim
 of complete coverage: valid but unsupported event shapes, deleted history,
 other devices, and Codex fork duplication are not certified by these counters.
 
+`breaks` and `autopsy` also accept `--json`. The report's `summary` includes
+`cold_cache_breaks` (Claude main sessions only) and `concentration`, the share of
+known cost held by the top 3 and top 10 sessions.
+
+### How breaks are measured
+
+A break is a gap between two consecutive logged responses of a Claude main
+session that is longer than the live cache's lifetime, followed by a response
+that writes at least 20,000 cache tokens. The gap can include a long-running
+tool, not only time away.
+
+Extra cost = rebuilt tokens x (write rate used - read rate), where rebuilt tokens
+are capped by what the previous response had in context. Subagent logs are
+excluded, Codex is not measured, and a break on an unpriced model is counted with
+unknown cost. Like all totals here, it covers the full session, so some breaks
+can be older than the `--days` window.
+
 ### What is counted
 
 Claude Code writes one API response as several log lines (one per content
@@ -106,8 +175,11 @@ repeated across forked Codex threads are **not** deduplicated.
 - input, cached-input, and output token totals
 - cache-write token totals when reported by the harness
 - cache share (reported separately from waste)
+- estimated extra cost of returning to an expired Claude cache
+- cost by token bucket, model and context size for one Claude session
 - repeated Claude Code `Read` tool calls and the most re-read file (a signal,
-  not proof of waste; ranges and intervening edits are not compared)
+  not proof of waste); `autopsy` also counts reads of the same range with no
+  logged edit in between, but cannot see files changed by shell commands
   (a separate manual analysis reported **97% of file-read volume as re-reads
   of the same file** in one real Codex session; automatic Codex re-read
   detection is not yet supported, and this is not a general waste rate)
@@ -120,7 +192,7 @@ with daily, weekly, monthly, and session views.
 [CodeBurn](https://github.com/getagentseal/codeburn) covers more tools and adds
 terminal, desktop, web, and optimization surfaces. burnrate is deliberately
 narrower: one native CLI binary and one fast path from session cost to
-within-session Claude Code re-read waste.
+within-session Claude Code detail.
 
 | | burnrate | ccusage | CodeBurn |
 |---|---|---|---|
