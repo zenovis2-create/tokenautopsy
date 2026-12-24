@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -14,7 +14,7 @@ use crate::text::printable;
 #[derive(Debug, Clone)]
 pub struct Response {
     /// Earliest timestamp logged for the response, the closest to its request.
-    pub at: Option<DateTime<Utc>>,
+    pub at: Option<Timestamp>,
     pub model: String,
     pub usage: RequestUsage,
     /// Written by a subagent, which has a cache of its own.
@@ -54,9 +54,9 @@ pub struct Session {
     /// `None` for Codex, which only logs cumulative totals.
     #[serde(skip)]
     pub detail: Option<Detail>,
-    pub started: Option<DateTime<Utc>>,
+    pub started: Option<Timestamp>,
     /// Last filesystem activity observed for the session log.
-    pub updated: Option<DateTime<Utc>>,
+    pub updated: Option<Timestamp>,
     pub cwd: String,
     pub model: String,
     pub input_tokens: u64,
@@ -81,7 +81,7 @@ impl Session {
         }
     }
 
-    pub fn activity_at(&self) -> Option<DateTime<Utc>> {
+    pub fn activity_at(&self) -> Option<Timestamp> {
         self.updated.as_ref().or(self.started.as_ref()).copied()
     }
 
@@ -153,12 +153,12 @@ pub struct ScanResult {
 }
 
 /// Scan local logs once. Counters describe observed input, not billing coverage.
-pub fn scan(since: DateTime<Utc>) -> Result<ScanResult> {
+pub fn scan(since: Timestamp) -> Result<ScanResult> {
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("Home directory unavailable"))?;
     Ok(scan_home(&home, since))
 }
 
-fn scan_home(home: &Path, since: DateTime<Utc>) -> ScanResult {
+fn scan_home(home: &Path, since: Timestamp) -> ScanResult {
     let mut result = ScanResult {
         sessions: Vec::new(),
         diagnostics: ScanDiagnostics::default(),
@@ -205,12 +205,12 @@ fn scan_home(home: &Path, since: DateTime<Utc>) -> ScanResult {
 
 struct LogFile {
     path: PathBuf,
-    updated: DateTime<Utc>,
+    updated: Timestamp,
 }
 
 fn jsonl_files_touched_since(
     root: &Path,
-    since: DateTime<Utc>,
+    since: Timestamp,
     diagnostics: &mut ScanDiagnostics,
 ) -> Vec<LogFile> {
     let mut stack = vec![root.to_path_buf()];
@@ -250,7 +250,7 @@ fn jsonl_files_touched_since(
                 let updated = match e
                     .metadata()
                     .and_then(|m| m.modified())
-                    .map(DateTime::<Utc>::from)
+                    .and_then(|time| Timestamp::try_from(time).map_err(std::io::Error::other))
                 {
                     Ok(updated) if updated >= since => updated,
                     Ok(_) => continue,
@@ -267,10 +267,8 @@ fn jsonl_files_touched_since(
     files
 }
 
-fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(s)
-        .ok()
-        .map(|d| d.with_timezone(&Utc))
+fn parse_ts(s: &str) -> Option<Timestamp> {
+    s.parse().ok()
 }
 
 fn open_log(path: &Path, diagnostics: &mut ScanDiagnostics) -> Option<BufReader<File>> {
@@ -329,8 +327,8 @@ fn subagent_from_path(path: &Path) -> (bool, Option<String>) {
 /// One Claude log before duplicates are resolved across the whole scan.
 struct ClaudeFile {
     path: PathBuf,
-    updated: Option<DateTime<Utc>>,
-    started: Option<DateTime<Utc>>,
+    updated: Option<Timestamp>,
+    started: Option<Timestamp>,
     cwd: Option<String>,
     records: Vec<ClaudeRecord>,
     calls: Vec<ToolCall>,
@@ -662,7 +660,7 @@ pub fn claude_session(id: String, cwd: String, detail: Detail) -> Session {
 /// Cumulative token_count events; last one in the file is the session total.
 fn parse_codex(path: &Path, diagnostics: &mut ScanDiagnostics) -> Option<Session> {
     let mut cwd: Option<String> = None;
-    let mut started: Option<DateTime<Utc>> = None;
+    let mut started: Option<Timestamp> = None;
     let mut model = String::new();
     // Codex input_tokens includes cached and cache-write tokens. Normalize the
     // final tuple into mutually exclusive buckets before pricing it.
@@ -783,7 +781,7 @@ mod tests {
     fn parse_claude_with(path: &Path, diagnostics: &mut ScanDiagnostics) -> Option<Session> {
         let file = LogFile {
             path: path.to_path_buf(),
-            updated: Utc::now(),
+            updated: Timestamp::now(),
         };
         let parsed = super::parse_claude(&file, diagnostics)?;
         resolve_claude(vec![parsed], diagnostics).pop()
@@ -901,7 +899,7 @@ mod tests {
     fn diagnostics_distinguish_missing_roots_and_unreadable_roots() {
         let home = temp_jsonl("scan-home", "");
         std::fs::remove_file(&home).unwrap();
-        let since = Utc::now() - chrono::Duration::days(1);
+        let since = Timestamp::now() - jiff::SignedDuration::from_hours(24);
         let empty = scan_home(&home, since);
         assert_eq!(empty.diagnostics.roots_found, 0);
         assert_eq!(empty.diagnostics.io_errors, 0);
@@ -940,7 +938,10 @@ mod tests {
         let root = home.join(".claude/projects");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("old.jsonl"), "malformed").unwrap();
-        let scan = scan_home(&home, Utc::now() + chrono::Duration::days(1));
+        let scan = scan_home(
+            &home,
+            Timestamp::now() + jiff::SignedDuration::from_hours(24),
+        );
         std::fs::remove_dir_all(home).unwrap();
         assert_eq!(scan.diagnostics.roots_found, 1);
         assert_eq!(scan.diagnostics.files_discovered, 0);
@@ -950,7 +951,7 @@ mod tests {
 
     #[test]
     fn known_zero_and_unpriced_zero_have_different_labels() {
-        let mut session = crate::demo::demo_sessions(Utc::now()).remove(0);
+        let mut session = crate::demo::demo_sessions(Timestamp::now()).remove(0);
         session.cost_usd = 0.0;
         assert_eq!(session.cost_label(), "$0.00");
         session.priced = false;
@@ -1022,7 +1023,7 @@ mod tests {
 
     #[test]
     fn cache_share_counts_cache_writes_as_uncached_input() {
-        let session = &crate::demo::demo_sessions(Utc::now())[0];
+        let session = &crate::demo::demo_sessions(Timestamp::now())[0];
         let uncached = session.input_tokens + session.cache_write_tokens;
         let cached = session.cache_read_tokens;
         assert!(uncached > 0 && cached > 0);

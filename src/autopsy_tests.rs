@@ -16,7 +16,7 @@ struct Case {
 fn generate(rng: &mut Rng) -> Case {
     let responses = (0..rng.below(30))
         .map(|n| Response {
-            at: Some(Utc::now() + chrono::Duration::seconds(n as i64)),
+            at: Some(Timestamp::now() + jiff::SignedDuration::from_secs(n as i64)),
             model: ["claude-opus-5-6", "claude-haiku-5-5", "unknown-local"][rng.below(3) as usize]
                 .into(),
             usage: RequestUsage {
@@ -154,7 +154,7 @@ fn property_autopsy_numbers_match_the_generated_session() {
     for number in 0..CASES {
         let case = generate(&mut rng);
         let s = session(&case);
-        let report = build(std::slice::from_ref(&s), 0, 7, Utc::now(), None);
+        let report = build(std::slice::from_ref(&s), 0, 7, Timestamp::now(), None);
         let detail = report.detail.as_ref().unwrap();
         let mut mark = |condition: bool, name| {
             if condition {
@@ -215,9 +215,9 @@ fn control_cumulative_pricing_or_ignored_edits_violate_the_property() {
 
 #[test]
 fn cold_cache_is_named_only_when_it_is_a_quarter_of_the_cost() {
-    let sessions = demo_sessions(Utc::now());
+    let sessions = demo_sessions(Timestamp::now());
     for index in 0..sessions.len() {
-        let report = build(&sessions, index, 7, Utc::now(), None);
+        let report = build(&sessions, index, 7, Timestamp::now(), None);
         let cold = report
             .detail
             .as_ref()
@@ -228,7 +228,7 @@ fn cold_cache_is_named_only_when_it_is_a_quarter_of_the_cost() {
 
 #[test]
 fn sessions_are_chosen_by_rank_exact_id_or_unique_prefix() {
-    let mut sessions = demo_sessions(Utc::now());
+    let mut sessions = demo_sessions(Timestamp::now());
     let order = ranked_order(&sessions);
     let pick = |s: &[Session], wanted: &str| select(s, Some(wanted));
     assert_eq!(select(&sessions, None), Ok(order[0]));
@@ -261,7 +261,7 @@ fn sessions_are_chosen_by_rank_exact_id_or_unique_prefix() {
 #[test]
 fn property_every_short_id_finds_its_own_session() {
     let mut rng = Rng(SEED);
-    let template = demo_sessions(Utc::now()).remove(1);
+    let template = demo_sessions(Timestamp::now()).remove(1);
     let mut longer = 0;
     for _ in 0..1000 {
         let mut ids: Vec<String> = (0..1 + rng.below(12))
@@ -294,13 +294,13 @@ fn property_every_short_id_finds_its_own_session() {
 
 #[test]
 fn only_logs_in_the_sessions_own_folder_are_attached() {
-    let mut sessions = demo_sessions(Utc::now());
+    let mut sessions = demo_sessions(Timestamp::now());
     assert!(subagents(&sessions[0], &sessions).is_none());
     sessions[2].parent = Some(sessions[0].id.clone());
     sessions[3].parent = Some("another session".into());
     let attached = subagents(&sessions[0], &sessions).unwrap();
     assert_eq!(attached.logs, 1);
     assert_eq!(attached.known_cost_usd, sessions[2].cost_usd);
-    let text = build(&sessions, 0, 7, Utc::now(), None).render(Paint(false));
+    let text = build(&sessions, 0, 7, Timestamp::now(), None).render(Paint(false));
     assert!(text.contains("Subagents started by this session: 1 log,"));
 }

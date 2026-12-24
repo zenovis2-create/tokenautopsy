@@ -64,8 +64,11 @@ enum Cmd {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let days = cli.days.max(1) as i64;
-    let now = chrono::Utc::now();
-    let since = now - chrono::Duration::days(days);
+    let now = jiff::Timestamp::now();
+    // A window longer than the calendar means everything.
+    let since = now
+        .checked_sub(jiff::SignedDuration::from_hours(24 * days))
+        .unwrap_or(jiff::Timestamp::MIN);
 
     let (mut sessions, diagnostics) = if cli.demo {
         (demo::demo_sessions(now), None)
@@ -76,7 +79,7 @@ fn main() -> anyhow::Result<()> {
             Some(scan.diagnostics),
         )
     };
-    let snapshot = chrono::Utc::now();
+    let snapshot = jiff::Timestamp::now();
     let diagnostics = diagnostics.as_ref();
 
     // Resolve the original id first: afterwards only the labels are left.

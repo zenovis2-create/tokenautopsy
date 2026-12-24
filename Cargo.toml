@@ -9,12 +9,12 @@ repository = "https://github.com/zenovis2-create/tokenautopsy"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 crossterm = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 
 [profile.release]
 lto = true

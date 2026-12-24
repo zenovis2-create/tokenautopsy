@@ -637,7 +637,10 @@ fn scan_drops_a_fork_that_only_repeats_an_earlier_file() {
     let original = line("/original", 1);
     std::fs::write(root.join("z.jsonl"), format!("{original}\n{original}")).unwrap();
     std::fs::write(root.join("a.jsonl"), line("/fork", 2)).unwrap();
-    let scan = scan_home(&home, Utc::now() - chrono::Duration::days(1));
+    let scan = scan_home(
+        &home,
+        Timestamp::now() - jiff::SignedDuration::from_hours(24),
+    );
     std::fs::remove_dir_all(home).unwrap();
 
     assert_eq!(scan.sessions.len(), 1);

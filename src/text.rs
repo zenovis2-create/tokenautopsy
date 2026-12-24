@@ -1,6 +1,6 @@
 //! Small helpers shared by the plain-text and JSON reports.
-use chrono::{DateTime, Utc};
 use crossterm::style::Stylize;
+use jiff::Timestamp;
 use serde::Serialize;
 use std::io::{IsTerminal, Write};
 
@@ -154,8 +154,8 @@ pub fn short_cwd(cwd: &str) -> String {
         .unwrap_or_else(|| cwd.to_string())
 }
 
-pub fn fmt_date(t: Option<DateTime<Utc>>) -> String {
-    t.map(|d| d.format("%m-%d %H:%M").to_string())
+pub fn fmt_date(t: Option<Timestamp>) -> String {
+    t.map(|d| d.strftime("%m-%d %H:%M").to_string())
         .unwrap_or_else(|| "-".into())
 }
 

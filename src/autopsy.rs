@@ -7,7 +7,7 @@ use crate::text::{
     bar, cell, clip, dollars, duration, fmt_date, human_tok, percent, plural, share, short_cwd,
     wrap, Paint, MAX_WIDTH,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
@@ -200,7 +200,7 @@ struct ModelShare {
 
 #[derive(Debug, Serialize)]
 struct ExpensiveResponse {
-    at: Option<DateTime<Utc>>,
+    at: Option<Timestamp>,
     model: String,
     cost_usd: f64,
     context_tokens: u64,
@@ -469,8 +469,8 @@ pub struct Autopsy<'a> {
     #[serde(skip)]
     short_id: String,
     share_of_known_total: f64,
-    first_activity: Option<DateTime<Utc>>,
-    last_activity: Option<DateTime<Utc>>,
+    first_activity: Option<Timestamp>,
+    last_activity: Option<Timestamp>,
     duration_seconds: Option<i64>,
     session: &'a Session,
     buckets: Vec<Bucket>,
@@ -486,7 +486,7 @@ pub fn build<'a>(
     sessions: &'a [Session],
     index: usize,
     days: i64,
-    generated_at: DateTime<Utc>,
+    generated_at: Timestamp,
     diagnostics: Option<&'a ScanDiagnostics>,
 ) -> Autopsy<'a> {
     let session = &sessions[index];
@@ -511,7 +511,7 @@ pub fn build<'a>(
         last_activity: last,
         duration_seconds: first
             .zip(last)
-            .map(|(a, b)| b.signed_duration_since(a).num_seconds().max(0)),
+            .map(|(a, b)| b.duration_since(a).as_secs().max(0)),
         driver: driver(session, &buckets, detail.as_ref()),
         session,
         buckets,

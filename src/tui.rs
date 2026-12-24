@@ -14,7 +14,7 @@ use ratatui::{
 
 use crate::report::saturating_sum;
 use crate::sources::{ScanDiagnostics, Session};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 fn short_name(path: &str) -> String {
     std::path::Path::new(path)
@@ -60,7 +60,7 @@ fn move_selection(state: &mut TableState, len: usize, delta: isize) {
 fn summary_panel(
     sessions: &[Session],
     days: i64,
-    snapshot: DateTime<Utc>,
+    snapshot: Timestamp,
     diagnostics: Option<&ScanDiagnostics>,
 ) -> Paragraph<'static> {
     let total_cost: f64 = sessions.iter().map(|s| s.cost_usd).sum();
@@ -93,7 +93,7 @@ fn summary_panel(
         Line::raw("Actual bill and provider quota: not observed"),
         Line::raw(format!(
             "Snapshot: {} (not live)",
-            snapshot.format("%Y-%m-%d %H:%M:%S UTC")
+            snapshot.strftime("%Y-%m-%d %H:%M:%S UTC")
         )),
         Line::raw(format!(
             "Scope: full-session totals; active in last {days} days"
@@ -119,7 +119,7 @@ fn summary_panel(
 pub fn run(
     sessions: Vec<Session>,
     days: i64,
-    snapshot: DateTime<Utc>,
+    snapshot: Timestamp,
     diagnostics: Option<&ScanDiagnostics>,
 ) -> anyhow::Result<()> {
     let mut ranked: Vec<&Session> = sessions.iter().collect();
@@ -181,7 +181,7 @@ pub fn run(
             let rows = ranked.iter().map(|s| {
                 let when = s
                     .activity_at()
-                    .map(|d| d.format("%m-%d %H:%M").to_string())
+                    .map(|d| d.strftime("%m-%d %H:%M").to_string())
                     .unwrap_or_else(|| "-".into());
                 let cost_style = if s.cost_usd >= 10.0 {
                     Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn snapshot_panel_discloses_unpriced_usage_and_read_errors() {
         use ratatui::backend::TestBackend;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut sessions = crate::demo::demo_sessions(now);
         sessions[0].priced = false;
         sessions[0].unpriced_tokens = 120;

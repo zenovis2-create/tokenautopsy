@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 const SEED: u64 = 0xB2EA_2026_1224;
 const CASES: usize = 3000;
 
-fn start() -> DateTime<Utc> {
+fn start() -> Timestamp {
     "2026-12-24T00:00:00Z".parse().unwrap()
 }
 
@@ -32,7 +32,7 @@ fn generate(rng: &mut Rng) -> Vec<Response> {
                 8 => 3_600 + rng.below(900_000) as i64,
                 _ => 1 + rng.below(240) as i64,
             };
-            now += chrono::Duration::seconds(gap);
+            now += jiff::SignedDuration::from_secs(gap);
             ordinal += 1;
             let written = match rng.below(6) {
                 0 => 0,
@@ -123,7 +123,7 @@ fn oracle(ordered: &[Response], hit: &mut Vec<&'static str>) -> Vec<Found> {
             hit.push("local notice");
             continue;
         }
-        let now = (at - start()).num_seconds();
+        let now = at.duration_since(start()).as_secs();
         let family = &r.model[..r.model.len().min(15)];
         if let Some((before, previous_context, previous_family)) = last {
             let away = now - before;
@@ -194,7 +194,7 @@ fn check(ordered: &[Response], shuffle: u64, implementation: Implementation) -> 
             ));
         }
         for (b, (at, away, ttl, rebuilt, extra)) in actual.iter().zip(&expected) {
-            let seconds = (b.at - start()).num_seconds();
+            let seconds = b.at.duration_since(start()).as_secs();
             if (
                 seconds,
                 b.away_seconds,
@@ -332,7 +332,7 @@ fn extreme_values_do_not_overflow_or_panic() {
     first.usage.cache_write = u64::MAX;
     first.usage.input = u64::MAX;
     let mut last = first.clone();
-    last.at = "9999-12-31T23:59:59Z".parse().ok();
+    last.at = "9999-12-30T00:00:00Z".parse().ok();
     let found = find_breaks(&[last, first.clone(), first]);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].rebuilt_tokens, u64::MAX);
@@ -342,7 +342,7 @@ fn extreme_values_do_not_overflow_or_panic() {
 
 #[test]
 fn subagent_logs_and_codex_have_no_breaks() {
-    let mut session = crate::demo::demo_sessions(Utc::now()).remove(0);
+    let mut session = crate::demo::demo_sessions(Timestamp::now()).remove(0);
     assert_eq!(session_breaks(&session).len(), 3);
     session.subagent = true;
     assert!(session_breaks(&session).is_empty());
@@ -353,7 +353,7 @@ fn subagent_logs_and_codex_have_no_breaks() {
 
 #[test]
 fn unknown_prices_and_an_empty_window_are_stated() {
-    let mut session = crate::demo::demo_sessions(Utc::now()).remove(0);
+    let mut session = crate::demo::demo_sessions(Timestamp::now()).remove(0);
     let mut returning = response("2026-12-24T09:00:00Z", 50_000);
     returning.model = "unknown-local".into();
     let mut before = returning.clone();
@@ -363,12 +363,12 @@ fn unknown_prices_and_an_empty_window_are_stated() {
         calls: Vec::new(),
     });
     let sessions = [session];
-    let text = build(&sessions, 7, Utc::now(), None).render(Paint(false));
+    let text = build(&sessions, 7, Timestamp::now(), None).render(Paint(false));
     assert!(text.contains("cold cache 1 time in"), "{text}");
     assert!(text.contains("$0.00+?"), "{text}");
     assert!(text.contains("1 break used a model without a verified price"));
     assert!(text.contains("  unknown  "), "{text}");
     assert!(!text.contains("Codex"), "{text}");
-    let text = build(&[], 7, Utc::now(), None).render(Paint(false));
+    let text = build(&[], 7, Timestamp::now(), None).render(Paint(false));
     assert!(text.starts_with("No cold-cache returns found"), "{text}");
 }

@@ -1,12 +1,12 @@
 use crate::breaks::BreakTotals;
 use crate::sources::{ScanDiagnostics, Session};
 use crate::text::{self, cell, clip, fmt_date, human_tok, percent, short_cwd, MAX_WIDTH};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-pub fn filter_recent(sessions: Vec<Session>, since: DateTime<Utc>) -> Vec<Session> {
+pub fn filter_recent(sessions: Vec<Session>, since: Timestamp) -> Vec<Session> {
     sessions
         .into_iter()
         .filter(|s| s.activity_at().map(|t| t >= since).unwrap_or(true))
@@ -88,7 +88,7 @@ fn concentration(sessions: &[Session]) -> Option<Concentration> {
 /// Facts every JSON report repeats: what was read and what the numbers mean.
 #[derive(Debug, Serialize)]
 pub struct Context<'a> {
-    pub generated_at: DateTime<Utc>,
+    pub generated_at: Timestamp,
     pub window_days: i64,
     window_basis: &'static str,
     cost_basis: &'static str,
@@ -101,7 +101,7 @@ pub struct Context<'a> {
 impl<'a> Context<'a> {
     pub fn new(
         window_days: i64,
-        generated_at: DateTime<Utc>,
+        generated_at: Timestamp,
         scan: Option<&'a ScanDiagnostics>,
     ) -> Self {
         Context {
@@ -190,7 +190,7 @@ struct JsonReport<'a> {
 fn build_json_report<'a>(
     sessions: &'a [Session],
     days: i64,
-    generated_at: DateTime<Utc>,
+    generated_at: Timestamp,
     diagnostics: Option<&'a ScanDiagnostics>,
 ) -> JsonReport<'a> {
     let mut summary = ReportSummary::default();
@@ -218,7 +218,7 @@ fn build_json_report<'a>(
 pub fn print_json(
     sessions: &[Session],
     days: i64,
-    generated_at: DateTime<Utc>,
+    generated_at: Timestamp,
     diagnostics: Option<&ScanDiagnostics>,
 ) -> anyhow::Result<()> {
     text::print_json(&build_json_report(
@@ -232,7 +232,7 @@ pub fn print_json(
 pub fn json(
     sessions: &[Session],
     days: i64,
-    generated_at: DateTime<Utc>,
+    generated_at: Timestamp,
     diagnostics: Option<&ScanDiagnostics>,
 ) -> serde_json::Result<String> {
     serde_json::to_string(&build_json_report(
@@ -246,7 +246,7 @@ pub fn json(
 pub fn render_table(
     sessions: &[Session],
     days: i64,
-    generated_at: DateTime<Utc>,
+    generated_at: Timestamp,
     diagnostics: Option<&ScanDiagnostics>,
 ) -> Result<String, std::fmt::Error> {
     let mut out = String::new();
@@ -265,7 +265,7 @@ pub fn render_table(
     writeln!(
         out,
         "Snapshot: {} — full-session totals, not period-only spend",
-        generated_at.to_rfc3339()
+        generated_at
     )?;
     writeln!(
         out,
@@ -406,13 +406,13 @@ mod tests {
 
     #[test]
     fn recent_filter_uses_last_activity_instead_of_start_time() {
-        let now = Utc::now();
-        let since = now - chrono::Duration::days(7);
+        let now = Timestamp::now();
+        let since = now - jiff::SignedDuration::from_hours(24 * 7);
         let mut sessions = crate::demo::demo_sessions(now);
-        sessions[0].started = Some(now - chrono::Duration::days(30));
-        sessions[0].updated = Some(now - chrono::Duration::hours(1));
-        sessions[1].started = Some(now - chrono::Duration::days(30));
-        sessions[1].updated = Some(now - chrono::Duration::days(8));
+        sessions[0].started = Some(now - jiff::SignedDuration::from_hours(24 * 30));
+        sessions[0].updated = Some(now - jiff::SignedDuration::from_hours(1));
+        sessions[1].started = Some(now - jiff::SignedDuration::from_hours(24 * 30));
+        sessions[1].updated = Some(now - jiff::SignedDuration::from_hours(24 * 8));
 
         let filtered = filter_recent(sessions, since);
 
@@ -423,7 +423,7 @@ mod tests {
 
     #[test]
     fn json_report_has_deterministic_totals_and_cost_ranking() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let sessions = crate::demo::demo_sessions(now);
 
         let value = serde_json::to_value(build_json_report(&sessions, 7, now, None)).unwrap();
@@ -442,7 +442,7 @@ mod tests {
 
     #[test]
     fn json_report_discloses_unknown_prices_and_scan_errors() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut sessions = crate::demo::demo_sessions(now);
         sessions[0].priced = false;
         sessions[0].unpriced_models = vec!["unknown-model".into()];
@@ -476,7 +476,7 @@ mod tests {
 
     #[test]
     fn report_totals_saturate_instead_of_overflowing() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut sessions = crate::demo::demo_sessions(now);
         for session in &mut sessions {
             session.input_tokens = u64::MAX;

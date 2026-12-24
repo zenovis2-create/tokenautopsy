@@ -6,7 +6,7 @@ use crate::text::{
     self, cell, dollars, duration, fmt_date, human_tok, percent, plural, short_cwd, Paint,
     MAX_WIDTH,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use std::fmt::Write;
 
@@ -19,7 +19,7 @@ const ROWS: usize = 10;
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Break {
     /// When the returning response was logged.
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub away_seconds: i64,
     pub cache_ttl_seconds: i64,
     pub model: String,
@@ -52,7 +52,7 @@ pub struct Break {
 /// for a long time. A resumed log starts without a previous response, so the
 /// rebuild at its very start is not counted.
 pub fn find_breaks(responses: &[Response]) -> Vec<Break> {
-    let mut timeline: Vec<(DateTime<Utc>, &Response)> = responses
+    let mut timeline: Vec<(Timestamp, &Response)> = responses
         .iter()
         .filter(|r| !r.sidechain && r.usage.prompt_tokens() > 0)
         .filter_map(|r| Some((r.at?, r)))
@@ -64,12 +64,12 @@ pub fn find_breaks(responses: &[Response]) -> Vec<Break> {
     for (n, (at, response)) in timeline.iter().enumerate() {
         let usage = &response.usage;
         if let Some((previous_at, previous)) = n.checked_sub(1).map(|p| &timeline[p]) {
-            let away = at.signed_duration_since(previous_at);
+            let away = at.duration_since(*previous_at);
             let rebuilt = rebuilt(previous, response);
-            if away > chrono::Duration::seconds(ttl) && rebuilt >= MIN_REBUILD_TOKENS {
+            if away > jiff::SignedDuration::from_secs(ttl) && rebuilt >= MIN_REBUILD_TOKENS {
                 breaks.push(Break {
                     at: *at,
-                    away_seconds: away.num_seconds(),
+                    away_seconds: away.as_secs(),
                     cache_ttl_seconds: ttl,
                     model: response.model.clone(),
                     rebuilt_tokens: rebuilt,
@@ -168,7 +168,7 @@ pub struct BreaksReport<'a> {
 pub fn build<'a>(
     sessions: &'a [Session],
     days: i64,
-    generated_at: DateTime<Utc>,
+    generated_at: Timestamp,
     diagnostics: Option<&'a ScanDiagnostics>,
 ) -> BreaksReport<'a> {
     let ids = short_ids(sessions);

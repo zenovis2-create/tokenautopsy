@@ -4,7 +4,7 @@ use crate::demo::demo_sessions;
 use crate::sources::{claude_session, Detail, FileAction, FileCall};
 use crate::test_rng::Rng;
 use crate::{autopsy, breaks, report, text::Paint};
-use chrono::Utc;
+use jiff::Timestamp;
 use std::collections::BTreeMap;
 
 const SEED: u64 = 0x2EDA_2026_1224;
@@ -17,7 +17,7 @@ struct Case {
 }
 
 fn generate(rng: &mut Rng, reached: &mut BTreeMap<&'static str, usize>) -> Case {
-    let demo = demo_sessions(Utc::now());
+    let demo = demo_sessions(Timestamp::now());
     let mut secrets = Vec::new();
     let mut secret = |rng: &mut Rng, kind: &str| {
         let name = format!("{kind}zq{:x}", 0x1000_0000 + rng.below(1 << 28));
@@ -112,7 +112,7 @@ fn generate(rng: &mut Rng, reached: &mut BTreeMap<&'static str, usize>) -> Case 
 
 /// Everything the commands can print, plus the fields the TUI draws from.
 fn outputs(sessions: &[Session]) -> String {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let mut out = report::render_table(sessions, 7, now, None).unwrap();
     out += &report::json(sessions, 7, now, None).unwrap();
     let found = breaks::build(sessions, 7, now, None);
@@ -207,7 +207,7 @@ fn control_partial_redaction_is_caught() {
 
 #[test]
 fn labels_are_neutral_and_follow_the_report_order() {
-    let mut sessions = demo_sessions(Utc::now());
+    let mut sessions = demo_sessions(Timestamp::now());
     redact(&mut sessions);
     assert_eq!(sessions[0].id, "session-1");
     assert_eq!(sessions[0].cwd, "project-1");

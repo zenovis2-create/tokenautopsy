@@ -6,7 +6,7 @@
 //! derived from those tokens by the same code that handles real logs.
 use crate::pricing::{self, RequestUsage};
 use crate::sources::{claude_session, Detail, FileAction, FileCall, Response, Session};
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 /// Shared tool and system prefix that stays cached while the user is away.
 const WARM_PREFIX: u64 = 14_000;
@@ -91,13 +91,13 @@ const PLANS: [Plan; 4] = [
     },
 ];
 
-pub fn demo_sessions(now: DateTime<Utc>) -> Vec<Session> {
+pub fn demo_sessions(now: Timestamp) -> Vec<Session> {
     let mut sessions: Vec<Session> = PLANS.iter().map(|plan| simulate(plan, now)).collect();
-    sessions.insert(1, codex_session(now - Duration::hours(8)));
+    sessions.insert(1, codex_session(now - SignedDuration::from_hours(8)));
     sessions
 }
 
-fn simulate(plan: &Plan, now: DateTime<Utc>) -> Session {
+fn simulate(plan: &Plan, now: Timestamp) -> Session {
     // One to three minutes per response, plus the planned time away.
     let waits: Vec<i64> = (0..plan.responses)
         .map(|n| {
@@ -105,15 +105,15 @@ fn simulate(plan: &Plan, now: DateTime<Utc>) -> Session {
             away.map_or(1 + (n as i64 * 5) % 3, |(_, minutes)| *minutes)
         })
         .collect();
-    let ended = now - Duration::hours(plan.ended_hours_ago);
-    let started = ended - Duration::minutes(waits.iter().sum());
+    let ended = now - SignedDuration::from_hours(plan.ended_hours_ago);
+    let started = ended - SignedDuration::from_mins(waits.iter().sum());
 
     let mut at = started;
     let mut context = 0;
     let mut previous_output = plan.start_context;
     let mut responses = Vec::new();
     for (n, wait) in (0..plan.responses).zip(&waits) {
-        at += Duration::minutes(*wait);
+        at += SignedDuration::from_mins(*wait);
         let new = previous_output + plan.growth * (5 + n * 37 % 11) / 10;
         let cold = plan.away.iter().any(|(index, _)| *index == n);
         let cache_read = if cold { WARM_PREFIX } else { context };
@@ -163,7 +163,7 @@ fn simulate(plan: &Plan, now: DateTime<Utc>) -> Session {
     session
 }
 
-fn codex_session(ended: DateTime<Utc>) -> Session {
+fn codex_session(ended: Timestamp) -> Session {
     let model = "gpt-6.3-astra";
     let (input, cached, output) = (310_000, 4_040_000, 74_000);
     let (cost_usd, priced) = pricing::cost(model, input, 0, cached, output);
@@ -173,7 +173,7 @@ fn codex_session(ended: DateTime<Utc>) -> Session {
         subagent: false,
         parent: None,
         detail: None,
-        started: Some(ended - Duration::minutes(95)),
+        started: Some(ended - SignedDuration::from_mins(95)),
         updated: Some(ended),
         cwd: "/work/api".into(),
         model: model.into(),
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn demo_totals_are_the_sum_of_its_synthetic_responses() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let sessions = demo_sessions(now);
         assert_eq!(sessions.len(), 5);
         for session in &sessions {
