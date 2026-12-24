@@ -1,21 +1,21 @@
-# burnrate
+# tokenautopsy
 
-[![CI](https://github.com/zenovis2-create/burnrate/actions/workflows/ci.yml/badge.svg)](https://github.com/zenovis2-create/burnrate/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/zenovis2-create/burnrate)](https://github.com/zenovis2-create/burnrate/releases/latest)
+[![CI](https://github.com/zenovis2-create/tokenautopsy/actions/workflows/ci.yml/badge.svg)](https://github.com/zenovis2-create/tokenautopsy/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/zenovis2-create/tokenautopsy)](https://github.com/zenovis2-create/tokenautopsy/releases/latest)
 
-**`htop` for coding-agent spend.** One local Rust binary that reads your
-Claude Code and Codex logs and shows estimated API-rate costs, prompt cache
-usage, and repeated file reads. Unknown pricing and incomplete input stay
-visible; these are local estimates, not your bill.
+**Find out where your coding-agent tokens went.** One local Rust binary that
+reads your Claude Code and Codex logs and shows what stepping away cost, why one
+session got expensive, and which files were read again and again. Unknown pricing
+and incomplete input stay visible; these are local estimates, not your bill.
 
-![burnrate terminal demo](assets/demo.gif)
+![tokenautopsy breaks and autopsy on sample data](assets/demo.gif)
 
-_Recorded from the real TUI of version 0.3.0 with its synthetic dataset; no user
-logs are shown._
+_Real output of `breaks` and `autopsy` on the built-in synthetic data, replayed
+with simulated typing. No user logs are shown._
 
 | | |
 |---|---|
-| **Install** | `cargo install --git https://github.com/zenovis2-create/burnrate` (or [prebuilt binaries](https://github.com/zenovis2-create/burnrate/releases/latest)) |
+| **Install** | `cargo install --git https://github.com/zenovis2-create/tokenautopsy` (or [prebuilt binaries](https://github.com/zenovis2-create/tokenautopsy/releases/latest)) |
 | **Privacy** | local-only — no telemetry, no network calls, logs never leave your machine |
 | **License** | MIT, zero runtime dependencies |
 
@@ -26,7 +26,7 @@ minutes. Come back later and your history is written again at the write rate
 instead of being read at the much cheaper read rate.
 
 ```text
-$ burnrate --demo breaks
+$ tokenautopsy --demo breaks
 You came back to a cold cache 7 times in sessions active in the last 7 days.
 Estimated extra: $4.98 (24% of known Claude cost).
 
@@ -39,10 +39,10 @@ WHEN (UTC)       AWAY  CACHE   REBUILT      EXTRA  SESSION   PROJECT
 ```
 
 **Why did one session get expensive?** Pass a rank or an id prefix from
-`burnrate report`, or nothing for the most expensive session.
+`tokenautopsy report`, or nothing for the most expensive session.
 
 ```text
-$ burnrate --demo autopsy
+$ tokenautopsy --demo autopsy
 Session 7f3c91d2 (checkout) cost an estimated $14.95, 54% of the known total.
 rank 1 of 5 | claude | 168 responses | 23h 17m from first to last activity
 
@@ -66,37 +66,37 @@ Both examples are shortened output for synthetic data.
 ## Install
 
 ```sh
-cargo install --git https://github.com/zenovis2-create/burnrate
+cargo install --git https://github.com/zenovis2-create/tokenautopsy
 ```
 
 Prebuilt macOS, Linux, and Windows binaries are on the
-[latest release](https://github.com/zenovis2-create/burnrate/releases/latest).
+[latest release](https://github.com/zenovis2-create/tokenautopsy/releases/latest).
 
 No Rust toolchain? The demo mode runs on synthetic, privacy-safe data:
 
 ```sh
-burnrate --demo report
+tokenautopsy --demo report
 ```
 
 ## Use
 
 ```sh
-burnrate report            # sessions ranked by estimated cost
-burnrate report --json     # machine-readable report
-burnrate breaks            # what coming back to an expired prompt cache cost
-burnrate autopsy           # why the most expensive session cost that much
-burnrate autopsy 7f3c91d2  # ... or another one, by id prefix or rank
-burnrate report --redact   # neutral project, file and session names, for sharing
-burnrate tui               # interactive terminal dashboard
-burnrate --days 30         # widen the window
-burnrate --demo tui        # try it with synthetic, privacy-safe data
+tokenautopsy report            # sessions ranked by estimated cost
+tokenautopsy report --json     # machine-readable report
+tokenautopsy breaks            # what coming back to an expired prompt cache cost
+tokenautopsy autopsy           # why the most expensive session cost that much
+tokenautopsy autopsy 7f3c91d2  # ... or another one, by id prefix or rank
+tokenautopsy report --redact   # neutral project, file and session names, for sharing
+tokenautopsy tui               # interactive terminal dashboard
+tokenautopsy --days 30         # widen the window
+tokenautopsy --demo tui        # try it with synthetic, privacy-safe data
 ```
 
 `--redact` works with every command, JSON and the TUI. It replaces project, file
 and session names with labels such as `project-1` and `file-1.rs`; model names,
 times and amounts stay.
 
-burnrate automatically reads:
+tokenautopsy automatically reads:
 
 - Claude Code: `~/.claude/projects/**/*.jsonl`
 - Codex: `~/.codex/sessions/**/*.jsonl`
@@ -112,7 +112,7 @@ Home/End to reach the edges, and `q` or Escape to quit.
 
 ### JSON reports
 
-`burnrate report --json` returns the generation time, reporting window,
+`tokenautopsy report --json` returns the generation time, reporting window,
 aggregate totals, per-source totals, and cost-ranked session details. This is
 intended for shell scripts, scheduled snapshots, and custom dashboards.
 
@@ -153,7 +153,7 @@ can be older than the `--days` window.
 
 Claude Code writes one API response as several log lines (one per content
 block), each repeating the same usage, and resumed or forked sessions can copy
-earlier messages into a new file. burnrate counts each response once per scan,
+earlier messages into a new file. tokenautopsy counts each response once per scan,
 identified by message id plus request id, across all scanned files:
 
 - if copies disagree, the one with the most output tokens is kept, not summed
@@ -190,11 +190,11 @@ repeated across forked Codex threads are **not** deduplicated.
 [ccusage](https://github.com/ccusage/ccusage) is a broad multi-harness reporter
 with daily, weekly, monthly, and session views.
 [CodeBurn](https://github.com/getagentseal/codeburn) covers more tools and adds
-terminal, desktop, web, and optimization surfaces. burnrate is deliberately
+terminal, desktop, web, and optimization surfaces. tokenautopsy is deliberately
 narrower: one native CLI binary and one fast path from session cost to
 within-session Claude Code detail.
 
-| | burnrate | ccusage | CodeBurn |
+| | tokenautopsy | ccusage | CodeBurn |
 |---|---|---|---|
 | Per-session cost reporting | yes | yes | yes |
 | Cache metrics | share + tokens per session | cache read/write tokens | cache hit per row |
@@ -204,7 +204,7 @@ within-session Claude Code detail.
 | Sources documented (August 2026) | 2 | 15 | 41 |
 
 Choose the broader tools when source coverage or extra surfaces matter more;
-choose burnrate when a small native binary and focused drill-down are the goal.
+choose tokenautopsy when a small native binary and focused drill-down are the goal.
 
 ## Support matrix
 
@@ -239,7 +239,7 @@ decided per request. Codex is priced from cumulative totals at the short-context
 rate, so **long-context surcharges (request input above 272,000 tokens) are not
 included**, and Codex cache writes use the 30-minute rate.
 
-Parsing happens locally; burnrate has no telemetry and no network client.
+Parsing happens locally; tokenautopsy has no telemetry and no network client.
 
 ## What this is not
 
@@ -255,7 +255,7 @@ Parsing happens locally; burnrate has no telemetry and no network client.
 - Editable price table (JSON)
 - Package-manager installs (brew, cargo-binstall)
 
-If burnrate catches an expensive loop in your logs, a star helps other
+If tokenautopsy catches an expensive loop in your logs, a star helps other
 builders find it.
 
 ## Contributing

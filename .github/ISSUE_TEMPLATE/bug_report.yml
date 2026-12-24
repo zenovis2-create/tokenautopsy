@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in burnrate is wrong or crashes
+description: Something in tokenautopsy is wrong or crashes
 labels: [bug]
 body:
   - type: textarea
@@ -14,7 +14,7 @@ body:
     attributes:
       label: How to reproduce
       description: |
-        The exact command you ran (e.g. `burnrate report --days 7`),
+        The exact command you ran (e.g. `tokenautopsy report --days 7`),
         the harness involved (Claude Code / Codex), and a redacted snippet
         of the log line that breaks. One session's worth is plenty —
         no need to paste whole logs.
@@ -23,8 +23,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: burnrate version
-      description: Output of `burnrate --version`
+      label: tokenautopsy version
+      description: Output of `tokenautopsy --version`
     validations:
       required: true
   - type: dropdown

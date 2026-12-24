@@ -624,7 +624,7 @@ fn split_larger_than_the_total_is_clamped_and_missing_total_uses_the_split() {
 
 #[test]
 fn scan_drops_a_fork_that_only_repeats_an_earlier_file() {
-    let home = std::env::temp_dir().join(format!("burnrate-fork-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("tokenautopsy-fork-{}", std::process::id()));
     let root = home.join(".claude/projects/p");
     std::fs::create_dir_all(&root).unwrap();
     let line = |cwd: &str, minute: u32| {

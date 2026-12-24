@@ -1,4 +1,4 @@
-//! `burnrate autopsy`: where the known cost of one session went.
+//! `tokenautopsy autopsy`: where the known cost of one session went.
 use crate::breaks::{session_breaks, BreakTotals};
 use crate::pricing::{self, BucketCosts, RequestUsage};
 use crate::report::{ranked_order, short_ids, Context};
@@ -77,7 +77,7 @@ pub fn explain(miss: &Miss, sessions: &[Session], days: i64) -> String {
             MAX_RANK_DIGITS + 1
         ),
         Miss::NotFound => format!(
-            "no session id starts with that in the last {days} days ({}); see `burnrate report` for ids, or widen --days",
+            "no session id starts with that in the last {days} days ({}); see `tokenautopsy report` for ids, or widen --days",
             plural(count, "session")
         ),
         Miss::Ambiguous(matches) => {

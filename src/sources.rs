@@ -793,7 +793,7 @@ mod tests {
 
     fn temp_jsonl(name: &str, contents: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
-            "burnrate-{name}-{}-{}.jsonl",
+            "tokenautopsy-{name}-{}-{}.jsonl",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

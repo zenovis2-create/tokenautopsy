@@ -112,7 +112,7 @@ fn summary_panel(
     .block(
         Block::default()
             .borders(Borders::ALL)
-            .title(" burnrate — local estimate snapshot "),
+            .title(" tokenautopsy — local estimate snapshot "),
     )
 }
 

@@ -11,7 +11,7 @@ for demo_tool in cargo asciinema agg expect; do
     fi
 done
 
-demo_cast=$(mktemp "${TMPDIR:-/tmp}/burnrate-demo.XXXXXX")
+demo_cast=$(mktemp "${TMPDIR:-/tmp}/tokenautopsy-demo.XXXXXX")
 trap 'rm -f -- "$demo_cast"' EXIT HUP INT TERM
 
 cargo build --release
@@ -22,8 +22,8 @@ env -u NO_COLOR TERM=xterm-256color COLORTERM=truecolor \
     --overwrite \
     --return \
     --window-size 110x24 \
-    --title 'burnrate --demo tui' \
-    --command "expect -c 'set timeout 10; log_user 0; spawn ./target/release/burnrate --demo tui; log_user 1; after 1200 {send -- j}; after 2200 {send -- j}; after 3200 {send -- k}; after 4500 {send -- q}; expect eof'" \
+    --title 'tokenautopsy --demo tui' \
+    --command "expect -c 'set timeout 10; log_user 0; spawn ./target/release/tokenautopsy --demo tui; log_user 1; after 1200 {send -- j}; after 2200 {send -- j}; after 3200 {send -- k}; after 4500 {send -- q}; expect eof'" \
     "$demo_cast"
 
 agg \
@@ -36,6 +36,6 @@ agg \
     --last-frame-duration 2 \
     --select 0..4.4 \
     "$demo_cast" \
-    assets/demo.gif
+    assets/tui.gif
 
-printf 'recorded assets/demo.gif\n'
+printf 'recorded assets/tui.gif\n'

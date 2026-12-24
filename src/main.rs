@@ -13,7 +13,11 @@ mod tui;
 use clap::Parser;
 
 #[derive(Parser)]
-#[command(name = "burnrate", version, about = "htop for coding-agent spend")]
+#[command(
+    name = "tokenautopsy",
+    version,
+    about = "Find out where your coding-agent tokens went"
+)]
 struct Cli {
     /// Only include sessions active in the last N days (default 7)
     #[arg(long, global = true, default_value_t = 7)]

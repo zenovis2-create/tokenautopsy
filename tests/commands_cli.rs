@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::process::{Command, Output};
 
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_burnrate"))
+    Command::new(env!("CARGO_BIN_EXE_tokenautopsy"))
         .arg("--demo")
         .args(args)
         .output()

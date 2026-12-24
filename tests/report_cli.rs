@@ -2,13 +2,14 @@ use std::process::Command;
 
 #[test]
 fn demo_table_discloses_estimate_scope_and_synthetic_input() {
-    let output = Command::new(env!("CARGO_BIN_EXE_burnrate"))
+    let output = Command::new(env!("CARGO_BIN_EXE_tokenautopsy"))
         .args(["--demo", "report"])
         .output()
         .unwrap();
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains("known subtotal (API-rate est.)"));
+    assert!(text.contains("known subtotal"));
+    assert!(text.contains("Estimates at standard API rates"));
     assert!(text.contains("full-session totals, not period-only spend"));
     assert!(text.contains("actual bill and provider quota not observed"));
     assert!(text.contains("Synthetic demo — no local logs scanned"));
@@ -18,7 +19,7 @@ fn demo_table_discloses_estimate_scope_and_synthetic_input() {
 
 #[test]
 fn demo_json_remains_machine_readable_with_additive_metadata() {
-    let output = Command::new(env!("CARGO_BIN_EXE_burnrate"))
+    let output = Command::new(env!("CARGO_BIN_EXE_tokenautopsy"))
         .args(["--demo", "report", "--json"])
         .output()
         .unwrap();

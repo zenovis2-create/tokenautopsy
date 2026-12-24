@@ -1,10 +1,10 @@
 [package]
-name = "burnrate"
+name = "tokenautopsy"
 version = "0.3.0"
 edition = "2021"
-description = "htop for coding-agent spend: see what Claude Code and Codex actually cost you."
+description = "Find out where your coding-agent tokens went: local cost estimates for Claude Code and Codex."
 license = "MIT"
-repository = "https://github.com/zenovis2-create/burnrate"
+repository = "https://github.com/zenovis2-create/tokenautopsy"
 
 [dependencies]
 anyhow = "1"

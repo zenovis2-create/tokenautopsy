@@ -1,4 +1,4 @@
-//! `burnrate breaks`: what coming back to an expired Claude prompt cache cost.
+//! `tokenautopsy breaks`: what coming back to an expired Claude prompt cache cost.
 use crate::pricing;
 use crate::report::{short_ids, Context};
 use crate::sources::{Response, ScanDiagnostics, Session};

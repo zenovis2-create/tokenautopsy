@@ -254,8 +254,9 @@ pub fn render_table(
     let total_tokens = saturating_sum(sessions.iter().map(Session::total_tokens));
     let unpriced = sessions.iter().filter(|s| !s.priced).count();
 
-    writeln!(out,
-        "burnrate — active in last {} days — {} sessions, ${:.2} known subtotal (API-rate est.), {} tokens",
+    writeln!(
+        out,
+        "tokenautopsy — active in last {} days — {} sessions, ${:.2} known subtotal, {} tokens",
         days,
         sessions.len(),
         total_cost,
@@ -268,7 +269,7 @@ pub fn render_table(
     )?;
     writeln!(
         out,
-        "Estimates only; actual bill and provider quota not observed."
+        "Estimates at standard API rates; actual bill and provider quota not observed."
     )?;
     if let Some(diagnostics) = diagnostics {
         writeln!(out, "{}", diagnostics.summary())?;
@@ -324,7 +325,7 @@ pub fn render_table(
     if breaks.count > 0 {
         writeln!(
             out,
-            "Cold-cache returns: {}, estimated extra {} (details: burnrate breaks)",
+            "Cold-cache returns: {}, estimated extra {} (details: tokenautopsy breaks)",
             breaks.count,
             breaks.cost_label()
         )?;
@@ -394,7 +395,7 @@ pub fn render_table(
     }
     writeln!(
         out,
-        "\nWhy one session cost that much: burnrate autopsy <SESSION or #>"
+        "\nWhy one session cost that much: tokenautopsy autopsy <SESSION or #>"
     )?;
     Ok(out)
 }
