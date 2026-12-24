@@ -6,7 +6,7 @@ body:
     id: problem
     attributes:
       label: Problem or use case
-      description: What are you trying to do or measure that burnrate can't do today?
+      description: What are you trying to do or measure that tokenautopsy can't do today?
     validations:
       required: true
   - type: textarea
