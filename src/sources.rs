@@ -2,12 +2,12 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use crate::pricing;
+use crate::pricing::{self, RequestUsage};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Session {
@@ -73,7 +73,7 @@ pub fn demo_sessions(now: DateTime<Utc>) -> Vec<Session> {
             started: Some(now - chrono::Duration::hours(2)),
             updated: Some(now - chrono::Duration::hours(2)),
             cwd: "/work/checkout".into(),
-            model: "claude-opus-4-1".into(),
+            model: "claude-opus-5-6".into(),
             input_tokens: 1_420_000,
             cache_write_tokens: 340_000,
             cache_read_tokens: 2_260_000,
@@ -91,7 +91,7 @@ pub fn demo_sessions(now: DateTime<Utc>) -> Vec<Session> {
             started: Some(now - chrono::Duration::hours(8)),
             updated: Some(now - chrono::Duration::hours(8)),
             cwd: "/work/api".into(),
-            model: "gpt-5-codex".into(),
+            model: "gpt-6.3-astra".into(),
             input_tokens: 2_870_000,
             cache_write_tokens: 0,
             cache_read_tokens: 4_040_000,
@@ -109,7 +109,7 @@ pub fn demo_sessions(now: DateTime<Utc>) -> Vec<Session> {
             started: Some(now - chrono::Duration::days(1)),
             updated: Some(now - chrono::Duration::days(1)),
             cwd: "/work/dashboard".into(),
-            model: "claude-sonnet-4".into(),
+            model: "claude-sonnet-5-6".into(),
             input_tokens: 780_000,
             cache_write_tokens: 210_000,
             cache_read_tokens: 1_310_000,
@@ -127,7 +127,7 @@ pub fn demo_sessions(now: DateTime<Utc>) -> Vec<Session> {
             started: Some(now - chrono::Duration::days(2)),
             updated: Some(now - chrono::Duration::days(2)),
             cwd: "/work/mobile".into(),
-            model: "claude-sonnet-4".into(),
+            model: "claude-sonnet-5-6".into(),
             input_tokens: 510_000,
             cache_write_tokens: 130_000,
             cache_read_tokens: 670_000,
@@ -145,7 +145,7 @@ pub fn demo_sessions(now: DateTime<Utc>) -> Vec<Session> {
             started: Some(now - chrono::Duration::days(3)),
             updated: Some(now - chrono::Duration::days(3)),
             cwd: "/work/docs".into(),
-            model: "gpt-5-codex".into(),
+            model: "gpt-6.3-astra".into(),
             input_tokens: 390_000,
             cache_write_tokens: 0,
             cache_read_tokens: 610_000,
@@ -183,6 +183,12 @@ pub struct ScanDiagnostics {
     pub files_without_usage: usize,
     pub io_errors: usize,
     pub malformed_lines: usize,
+    /// Claude usage records not counted because the same API response
+    /// (message id + request id) was already counted in this scan.
+    pub duplicate_usage_records: usize,
+    /// Claude files dropped because every record they hold belongs to an
+    /// earlier-started file (a resumed or forked copy).
+    pub files_fully_duplicated: usize,
 }
 
 impl ScanDiagnostics {
@@ -192,11 +198,18 @@ impl ScanDiagnostics {
         } else {
             "Scan"
         };
-        format!(
+        let mut summary = format!(
             "{label}: {}/2 roots, {}/{} files opened, {} sessions, {} without usage, {} I/O errors, {} malformed lines",
             self.roots_found, self.files_opened, self.files_discovered,
             self.sessions_parsed, self.files_without_usage, self.io_errors, self.malformed_lines
-        )
+        );
+        if self.duplicate_usage_records > 0 {
+            summary.push_str(&format!(
+                ", {} duplicate usage records skipped",
+                self.duplicate_usage_records
+            ));
+        }
+        summary
     }
 }
 
@@ -229,21 +242,29 @@ fn scan_home(home: &Path, since: DateTime<Utc>) -> ScanResult {
             }
             Ok(true) => diagnostics.roots_found += 1,
         }
+        let mut claude_files = Vec::new();
         for file in jsonl_files_touched_since(&root, since, diagnostics) {
             let opened_before = diagnostics.files_opened;
-            let session = if source == "claude" {
-                parse_claude(&file.path, diagnostics)
-            } else {
-                parse_codex(&file.path, diagnostics)
-            };
-            if let Some(mut session) = session {
+            let has_usage = if source == "claude" {
+                let parsed = parse_claude(&file, diagnostics);
+                let has_usage = parsed.is_some();
+                claude_files.extend(parsed);
+                has_usage
+            } else if let Some(mut session) = parse_codex(&file.path, diagnostics) {
                 session.updated = Some(file.updated);
                 diagnostics.sessions_parsed += 1;
                 result.sessions.push(session);
-            } else if diagnostics.files_opened > opened_before {
+                true
+            } else {
+                false
+            };
+            if !has_usage && diagnostics.files_opened > opened_before {
                 diagnostics.files_without_usage += 1;
             }
         }
+        let sessions = resolve_claude(claude_files, diagnostics);
+        diagnostics.sessions_parsed += sessions.len();
+        result.sessions.extend(sessions);
     }
     result
 }
@@ -318,30 +339,6 @@ fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
         .map(|d| d.with_timezone(&Utc))
 }
 
-#[derive(Default)]
-struct ModelUsage {
-    input: u64,
-    cache_write: u64,
-    cache_read: u64,
-    output: u64,
-}
-
-impl ModelUsage {
-    fn add(&mut self, input: u64, cache_write: u64, cache_read: u64, output: u64) {
-        self.input = self.input.saturating_add(input);
-        self.cache_write = self.cache_write.saturating_add(cache_write);
-        self.cache_read = self.cache_read.saturating_add(cache_read);
-        self.output = self.output.saturating_add(output);
-    }
-
-    fn total_tokens(&self) -> u64 {
-        self.input
-            .saturating_add(self.cache_write)
-            .saturating_add(self.cache_read)
-            .saturating_add(self.output)
-    }
-}
-
 fn open_log(path: &Path, diagnostics: &mut ScanDiagnostics) -> Option<BufReader<File>> {
     match File::open(path) {
         Ok(file) => {
@@ -355,19 +352,89 @@ fn open_log(path: &Path, diagnostics: &mut ScanDiagnostics) -> Option<BufReader<
     }
 }
 
+/// Usage reported by one assistant line.
+struct ClaudeRecord {
+    /// (message.id, requestId). `None` when the line has no message id.
+    key: Option<(String, String)>,
+    model: String,
+    usage: RequestUsage,
+}
+
+struct ReadCall {
+    tool_use_id: Option<String>,
+    file_path: String,
+}
+
+/// One Claude log before duplicates are resolved across the whole scan.
+struct ClaudeFile {
+    path: PathBuf,
+    updated: Option<DateTime<Utc>>,
+    started: Option<DateTime<Utc>>,
+    cwd: Option<String>,
+    records: Vec<ClaudeRecord>,
+    reads: Vec<ReadCall>,
+}
+
+fn token_field(object: &Value, name: &str) -> Option<u64> {
+    object.get(name).and_then(Value::as_u64)
+}
+
+fn non_empty_string(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Split cache writes by lifetime. The total field is authoritative; whatever
+/// the split does not mark as one-hour is priced at the five-minute rate.
+fn claude_usage(u: &Value) -> RequestUsage {
+    let split = u.get("cache_creation");
+    let split_field = |name| split.and_then(|s| token_field(s, name)).unwrap_or(0);
+    let one_hour = split_field("ephemeral_1h_input_tokens");
+    let total = token_field(u, "cache_creation_input_tokens")
+        .unwrap_or_else(|| one_hour.saturating_add(split_field("ephemeral_5m_input_tokens")));
+    let cache_write_long = one_hour.min(total);
+    RequestUsage {
+        input: token_field(u, "input_tokens").unwrap_or(0),
+        cache_write: total - cache_write_long,
+        cache_write_long,
+        cache_read: token_field(u, "cache_read_input_tokens").unwrap_or(0),
+        output: token_field(u, "output_tokens").unwrap_or(0),
+    }
+}
+
 /// Claude Code: ~/.claude/projects/<proj>/<session>.jsonl
 /// Assistant lines carry message.model + message.usage.
-fn parse_claude(path: &Path, diagnostics: &mut ScanDiagnostics) -> Option<Session> {
-    let mut cwd: Option<String> = None;
-    let mut started: Option<DateTime<Utc>> = None;
-    let mut input: u64 = 0;
-    let mut cache_write: u64 = 0;
-    let mut cache_read: u64 = 0;
-    let mut output: u64 = 0;
-    let mut model_usage: BTreeMap<String, ModelUsage> = BTreeMap::new();
-    let mut read_files: HashMap<String, u64> = HashMap::new();
+///
+/// One API response is written as several lines (one per content block), each
+/// repeating the same usage, so the records returned here are raw: only
+/// `resolve_claude` may turn them into totals.
+///
+/// requires: any byte content, one JSON value per line; malformed lines allowed.
+/// ensures: one record per well-formed assistant line with a model and usage,
+///   in file order; `None` when there is no such line or the file cannot open.
+/// invariants: malformed lines contribute only to diagnostics; no panic.
+fn parse_claude(file: &LogFile, diagnostics: &mut ScanDiagnostics) -> Option<ClaudeFile> {
+    let reader = open_log(&file.path, diagnostics)?;
+    let mut parsed = parse_claude_lines(reader, file.path.clone(), diagnostics)?;
+    parsed.updated = Some(file.updated);
+    Some(parsed)
+}
 
-    let reader = open_log(path, diagnostics)?;
+fn parse_claude_lines(
+    reader: impl BufRead,
+    path: PathBuf,
+    diagnostics: &mut ScanDiagnostics,
+) -> Option<ClaudeFile> {
+    let mut file = ClaudeFile {
+        path,
+        updated: None,
+        started: None,
+        cwd: None,
+        records: Vec::new(),
+        reads: Vec::new(),
+    };
     for line in reader.lines() {
         let line = match line {
             Ok(line) => line,
@@ -376,130 +443,210 @@ fn parse_claude(path: &Path, diagnostics: &mut ScanDiagnostics) -> Option<Sessio
                 continue;
             }
         };
-        let val: Value = match serde_json::from_str(&line) {
+        let v: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
             Err(_) => {
                 diagnostics.malformed_lines += 1;
                 continue;
             }
         };
-        let v = match val.as_object() {
-            Some(o) => o,
-            None => continue,
+        if file.cwd.is_none() {
+            file.cwd = v.get("cwd").and_then(Value::as_str).map(str::to_string);
+        }
+        if file.started.is_none() {
+            file.started = v
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .and_then(parse_ts);
+        }
+        if v.get("type").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let Some(msg) = v.get("message") else {
+            continue;
         };
-        // borrow-checker friendly: clone small strings only when present
-        if let Some(c) = v.get("cwd").and_then(|x| x.as_str()) {
-            if cwd.is_none() {
-                cwd = Some(c.to_string());
+        let (Some(model), Some(usage)) =
+            (msg.get("model").and_then(Value::as_str), msg.get("usage"))
+        else {
+            continue;
+        };
+        let request_id = non_empty_string(v.get("requestId")).unwrap_or_default();
+        file.records.push(ClaudeRecord {
+            key: non_empty_string(msg.get("id")).map(|id| (id, request_id)),
+            model: model.to_string(),
+            usage: claude_usage(usage),
+        });
+        let content = msg.get("content").and_then(Value::as_array);
+        for item in content.into_iter().flatten() {
+            if item.get("type").and_then(Value::as_str) != Some("tool_use")
+                || item.get("name").and_then(Value::as_str) != Some("Read")
+            {
+                continue;
+            }
+            if let Some(file_path) = item
+                .get("input")
+                .and_then(|input| input.get("file_path"))
+                .and_then(Value::as_str)
+            {
+                file.reads.push(ReadCall {
+                    tool_use_id: non_empty_string(item.get("id")),
+                    file_path: file_path.to_string(),
+                });
             }
         }
-        if let Some(ts) = v.get("timestamp").and_then(|x| x.as_str()) {
-            if started.is_none() {
-                started = parse_ts(ts);
-            }
-        }
-        if v.get("type").and_then(|x| x.as_str()) == Some("assistant") {
-            let msg = match v.get("message") {
-                Some(m) => m,
-                None => continue,
-            };
-            let m = match msg.get("model").and_then(|x| x.as_str()) {
-                Some(m) => m.to_string(),
-                None => continue,
-            };
-            let u = match msg.get("usage") {
-                Some(u) => u,
-                None => continue,
-            };
-            let i = u.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
-            let cw = u
-                .get("cache_creation_input_tokens")
-                .and_then(|x| x.as_u64())
-                .unwrap_or(0);
-            let cr = u
-                .get("cache_read_input_tokens")
-                .and_then(|x| x.as_u64())
-                .unwrap_or(0);
-            let o = u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
-            input = input.saturating_add(i);
-            cache_write = cache_write.saturating_add(cw);
-            cache_read = cache_read.saturating_add(cr);
-            output = output.saturating_add(o);
-            model_usage.entry(m).or_default().add(i, cw, cr, o);
-            if let Some(content) = msg.get("content").and_then(|c| c.as_array()) {
-                for item in content {
-                    if item.get("type").and_then(|x| x.as_str()) == Some("tool_use")
-                        && item.get("name").and_then(|x| x.as_str()) == Some("Read")
-                    {
-                        if let Some(p) = item
-                            .get("input")
-                            .and_then(|i| i.get("file_path"))
-                            .and_then(|x| x.as_str())
-                        {
-                            let count = read_files.entry(p.to_string()).or_insert(0);
-                            *count = count.saturating_add(1);
-                        }
+    }
+    (!file.records.is_empty()).then_some(file)
+}
+
+/// Total order used to pick one of several disagreeing copies of a response.
+fn snapshot_rank(record: &ClaudeRecord) -> (u64, u64, RequestUsage, &str) {
+    (
+        record.usage.output,
+        record.usage.total_tokens(),
+        record.usage,
+        &record.model,
+    )
+}
+
+/// Turn the raw records of ONE scan into sessions.
+///
+/// requires: `files` holds every Claude file of the scan, each once, any order.
+/// ensures:
+/// - each unique (message.id, requestId) contributes usage exactly once across
+///   all files; when copies disagree the one with the most output tokens is
+///   kept whole (streaming snapshots), never summed;
+/// - records without message.id are all counted individually;
+/// - `Read` calls are counted once per tool_use id; calls without id each count;
+/// - a duplicated response or call belongs to the earliest-started file holding
+///   it (files without a start time last, ties by path), so the result does not
+///   depend on the order of `files`;
+/// - a file left owning nothing yields no session.
+///
+/// invariants: totals never exceed the plain per-line sum; sums saturate instead
+///   of overflowing; the session totals sum to the report total.
+fn resolve_claude(mut files: Vec<ClaudeFile>, diagnostics: &mut ScanDiagnostics) -> Vec<Session> {
+    files.sort_by(|a, b| {
+        (a.started.is_none(), a.started, &a.path).cmp(&(b.started.is_none(), b.started, &b.path))
+    });
+
+    // Files are in ownership order, so the first sighting of a key owns it.
+    let mut kept: Vec<(usize, &ClaudeRecord)> = Vec::new();
+    let mut by_key: HashMap<&(String, String), usize> = HashMap::new();
+    for (owner, file) in files.iter().enumerate() {
+        for record in &file.records {
+            if let Some(key) = &record.key {
+                if let Some(&index) = by_key.get(key) {
+                    diagnostics.duplicate_usage_records += 1;
+                    if snapshot_rank(record) > snapshot_rank(kept[index].1) {
+                        kept[index].1 = record;
                     }
+                    continue;
                 }
+                by_key.insert(key, kept.len());
             }
+            kept.push((owner, record));
         }
+    }
+    let mut owned: Vec<Vec<&ClaudeRecord>> = files.iter().map(|_| Vec::new()).collect();
+    for (owner, record) in kept {
+        owned[owner].push(record);
     }
 
-    // Claude Code can switch models inside one session. Price each model's
-    // usage independently and display the model responsible for most tokens.
-    let model = model_usage
-        .iter()
-        .max_by_key(|(_, usage)| usage.total_tokens())
-        .map(|(model, _)| model.clone())?;
+    let mut seen_tools: HashSet<&str> = HashSet::new();
+    let mut sessions = Vec::new();
+    for (file, records) in files.iter().zip(&owned) {
+        let mut reads: BTreeMap<&str, u64> = BTreeMap::new();
+        for call in &file.reads {
+            let first_sighting = match &call.tool_use_id {
+                Some(id) => seen_tools.insert(id),
+                None => true,
+            };
+            if first_sighting {
+                let count = reads.entry(&call.file_path).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+        }
+        if records.is_empty() && reads.is_empty() {
+            diagnostics.files_fully_duplicated += 1;
+            continue;
+        }
+        sessions.push(claude_session(file, records, &reads));
+    }
+    sessions
+}
+
+fn claude_session(
+    file: &ClaudeFile,
+    records: &[&ClaudeRecord],
+    reads: &BTreeMap<&str, u64>,
+) -> Session {
+    let mut total = RequestUsage::default();
+    let mut model_tokens: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut unpriced: BTreeMap<&str, u64> = BTreeMap::new();
     let mut cost_usd = 0.0;
-    let mut priced = true;
-    let mut unpriced_models = Vec::new();
-    let mut unpriced_tokens: u64 = 0;
-    for (model, usage) in &model_usage {
-        let (model_cost, model_priced) = pricing::cost(
-            model,
-            usage.input,
-            usage.cache_write,
-            usage.cache_read,
-            usage.output,
-        );
-        cost_usd += model_cost;
-        priced &= model_priced;
-        if !model_priced {
-            unpriced_models.push(model.clone());
-            unpriced_tokens = unpriced_tokens.saturating_add(usage.total_tokens());
+    for record in records {
+        let usage = &record.usage;
+        total.input = total.input.saturating_add(usage.input);
+        total.cache_write = total.cache_write.saturating_add(usage.cache_write);
+        total.cache_write_long = total
+            .cache_write_long
+            .saturating_add(usage.cache_write_long);
+        total.cache_read = total.cache_read.saturating_add(usage.cache_read);
+        total.output = total.output.saturating_add(usage.output);
+
+        let tokens = usage.total_tokens();
+        let sum = model_tokens.entry(&record.model).or_insert(0);
+        *sum = sum.saturating_add(tokens);
+
+        // Prompt-size tiers are per request, so price before aggregating.
+        let (cost, priced) = pricing::request_cost(&record.model, usage);
+        cost_usd += cost;
+        // Claude Code writes local notices as "<synthetic>" with zero usage;
+        // nothing was billed, so there is no unknown price to disclose.
+        if !priced && !(record.model == "<synthetic>" && tokens == 0) {
+            let sum = unpriced.entry(&record.model).or_insert(0);
+            *sum = sum.saturating_add(tokens);
         }
     }
+    // Claude Code can switch models inside one session: display the model
+    // responsible for most tokens. A file may own only read calls, no usage.
+    let model = model_tokens
+        .iter()
+        .max_by_key(|(_, tokens)| **tokens)
+        .map(|(model, _)| model.to_string())
+        .or_else(|| file.records.first().map(|r| r.model.clone()))
+        .unwrap_or_default();
+
     let mut reread_extras: u64 = 0;
-    let mut top_reread_file = String::new();
+    let mut top_reread_file = "";
     let mut top_reread_count: u64 = 0;
-    for (p, c) in &read_files {
-        if *c > 1 {
-            reread_extras = reread_extras.saturating_add(c - 1);
-        }
-        if *c > top_reread_count {
-            top_reread_count = *c;
-            top_reread_file = p.clone();
+    for (path, count) in reads {
+        reread_extras = reread_extras.saturating_add(count - 1);
+        if *count > top_reread_count {
+            top_reread_count = *count;
+            top_reread_file = path;
         }
     }
-    Some(Session {
+    Session {
         source: "claude",
-        started,
-        updated: None,
-        cwd: cwd.unwrap_or_default(),
+        started: file.started,
+        updated: file.updated,
+        cwd: file.cwd.clone().unwrap_or_default(),
         model,
-        input_tokens: input,
-        cache_write_tokens: cache_write,
-        cache_read_tokens: cache_read,
-        output_tokens: output,
+        input_tokens: total.input,
+        cache_write_tokens: total.total_cache_write(),
+        cache_read_tokens: total.cache_read,
+        output_tokens: total.output,
         cost_usd,
-        priced,
-        unpriced_models,
-        unpriced_tokens,
+        priced: unpriced.is_empty(),
+        unpriced_models: unpriced.keys().map(|model| model.to_string()).collect(),
+        unpriced_tokens: unpriced
+            .values()
+            .fold(0, |sum, tokens| sum.saturating_add(*tokens)),
         reread_extras,
-        top_reread_file,
+        top_reread_file: top_reread_file.to_string(),
         top_reread_count,
-    })
+    }
 }
 
 /// Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
@@ -616,7 +763,16 @@ mod tests {
     use std::io::Write;
 
     fn parse_claude(path: &Path) -> Option<Session> {
-        super::parse_claude(path, &mut ScanDiagnostics::default())
+        parse_claude_with(path, &mut ScanDiagnostics::default())
+    }
+
+    fn parse_claude_with(path: &Path, diagnostics: &mut ScanDiagnostics) -> Option<Session> {
+        let file = LogFile {
+            path: path.to_path_buf(),
+            updated: Utc::now(),
+        };
+        let parsed = super::parse_claude(&file, diagnostics)?;
+        resolve_claude(vec![parsed], diagnostics).pop()
     }
 
     fn parse_codex(path: &Path) -> Option<Session> {
@@ -723,7 +879,7 @@ mod tests {
             assert!((session.cost_usd - expected).abs() < f64::EPSILON);
             assert_eq!(session.priced, priced);
         }
-        assert!((total - 71.53525).abs() < 0.000_001);
+        assert!((total - 78.21).abs() < 0.000_001);
         assert_eq!(sessions.iter().map(|s| s.reread_extras).sum::<u64>(), 63);
     }
 
@@ -792,7 +948,7 @@ mod tests {
         let path = temp_jsonl("deleted", "");
         std::fs::remove_file(&path).unwrap();
         let mut diagnostics = ScanDiagnostics::default();
-        assert!(super::parse_claude(&path, &mut diagnostics).is_none());
+        assert!(parse_claude_with(&path, &mut diagnostics).is_none());
         assert_eq!(diagnostics.files_opened, 0);
         assert_eq!(diagnostics.io_errors, 1);
         assert_eq!(diagnostics.files_without_usage, 0);
@@ -844,7 +1000,7 @@ mod tests {
         bytes.extend_from_slice(br#"{"type":"assistant","message":{"model":"claude-sonnet-4","usage":{"input_tokens":10}}}"#);
         std::fs::write(&path, bytes).unwrap();
         let mut diagnostics = ScanDiagnostics::default();
-        let session = super::parse_claude(&path, &mut diagnostics).unwrap();
+        let session = parse_claude_with(&path, &mut diagnostics).unwrap();
         std::fs::remove_file(path).unwrap();
         assert_eq!(session.input_tokens, 10);
         assert_eq!(diagnostics.io_errors, 1);
@@ -858,3 +1014,7 @@ mod tests {
         assert!((session.cache_share() - expected).abs() < f64::EPSILON);
     }
 }
+
+#[cfg(test)]
+#[path = "claude_dedup_tests.rs"]
+mod claude_dedup_tests;

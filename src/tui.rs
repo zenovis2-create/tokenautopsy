@@ -12,6 +12,7 @@ use ratatui::{
     Terminal,
 };
 
+use crate::report::saturating_sum;
 use crate::sources::{ScanDiagnostics, Session};
 use chrono::{DateTime, Utc};
 
@@ -64,10 +65,10 @@ fn summary_panel(
 ) -> Paragraph<'static> {
     let total_cost: f64 = sessions.iter().map(|s| s.cost_usd).sum();
     let unpriced = sessions.iter().filter(|s| !s.priced).count();
-    let unpriced_tokens: u64 = sessions.iter().map(|s| s.unpriced_tokens).sum();
-    let repeated_reads: u64 = sessions.iter().map(|s| s.reread_extras).sum();
-    let total_input: u64 = sessions.iter().map(Session::total_input_tokens).sum();
-    let cached_input: u64 = sessions.iter().map(|s| s.cache_read_tokens).sum();
+    let unpriced_tokens = saturating_sum(sessions.iter().map(|s| s.unpriced_tokens));
+    let repeated_reads = saturating_sum(sessions.iter().map(|s| s.reread_extras));
+    let total_input = saturating_sum(sessions.iter().map(Session::total_input_tokens));
+    let cached_input = saturating_sum(sessions.iter().map(|s| s.cache_read_tokens));
     let cache_pct = if total_input == 0 {
         0.0
     } else {
@@ -290,6 +291,7 @@ mod tests {
         let diagnostics = ScanDiagnostics {
             io_errors: 1,
             malformed_lines: 2,
+            duplicate_usage_records: 21_607,
             ..Default::default()
         };
         for width in [80, 90, 120] {
@@ -321,6 +323,7 @@ mod tests {
             assert!(rendered.contains("Scan (partial input)"));
             assert!(rendered.contains("1 I/O errors"));
             assert!(rendered.contains("2 malformed lines"));
+            assert!(rendered.contains("21607 duplicate usage records skipped"));
             assert!(!rendered.contains("spent"));
         }
     }

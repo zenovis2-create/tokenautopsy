@@ -35,6 +35,11 @@ fn human_tok(n: u64) -> String {
     }
 }
 
+/// Log values are untrusted, so report totals must saturate rather than wrap.
+pub fn saturating_sum(values: impl Iterator<Item = u64>) -> u64 {
+    values.fold(0, u64::saturating_add)
+}
+
 fn ranked_sessions(sessions: &[Session]) -> Vec<&Session> {
     let mut ranked: Vec<&Session> = sessions.iter().collect();
     ranked.sort_by(|a, b| {
@@ -62,12 +67,12 @@ impl ReportSummary {
     fn add(&mut self, session: &Session) {
         self.session_count += 1;
         self.total_cost_usd += session.cost_usd;
-        self.total_tokens += session.total_tokens();
+        self.total_tokens = self.total_tokens.saturating_add(session.total_tokens());
         self.unpriced_sessions += if session.priced { 0 } else { 1 };
-        self.unpriced_tokens += session.unpriced_tokens;
+        self.unpriced_tokens = self.unpriced_tokens.saturating_add(session.unpriced_tokens);
         self.unpriced_models
             .extend(session.unpriced_models.iter().cloned());
-        self.redundant_reads += session.reread_extras;
+        self.redundant_reads = self.redundant_reads.saturating_add(session.reread_extras);
     }
 }
 
@@ -149,7 +154,7 @@ pub fn print_table(
     diagnostics: Option<&ScanDiagnostics>,
 ) -> anyhow::Result<()> {
     let total_cost: f64 = sessions.iter().map(|s| s.cost_usd).sum();
-    let total_tokens: u64 = sessions.iter().map(|s| s.total_tokens()).sum();
+    let total_tokens = saturating_sum(sessions.iter().map(Session::total_tokens));
     let unpriced = sessions.iter().filter(|s| !s.priced).count();
 
     println!(
@@ -170,7 +175,7 @@ pub fn print_table(
         println!("Synthetic demo — no local logs scanned.");
     }
     if unpriced > 0 {
-        let tokens: u64 = sessions.iter().map(|s| s.unpriced_tokens).sum();
+        let tokens = saturating_sum(sessions.iter().map(|s| s.unpriced_tokens));
         let models: BTreeSet<&str> = sessions
             .iter()
             .flat_map(|s| s.unpriced_models.iter().map(String::as_str))
@@ -188,7 +193,7 @@ pub fn print_table(
             let e = acc.iter_mut().find(|x| x.0 == s.source);
             if let Some(e) = e {
                 e.1 += s.cost_usd;
-                e.2 += s.total_tokens();
+                e.2 = e.2.saturating_add(s.total_tokens());
             }
         }
         acc
@@ -278,7 +283,7 @@ mod tests {
         assert_eq!(value["window_days"], 7);
         assert_eq!(value["summary"]["session_count"], 5);
         assert_eq!(value["summary"]["redundant_reads"], 63);
-        assert_eq!(value["sessions"][0]["cwd"], "/work/checkout");
+        assert_eq!(value["sessions"][0]["cwd"], "/work/api");
         assert_eq!(value["sources"][0]["source"], "claude");
         assert_eq!(value["sources"][1]["source"], "codex");
         assert_eq!(value["data_source"], "synthetic");
@@ -295,6 +300,7 @@ mod tests {
         let diagnostics = ScanDiagnostics {
             malformed_lines: 2,
             io_errors: 1,
+            duplicate_usage_records: 3,
             ..Default::default()
         };
         let value =
@@ -311,5 +317,23 @@ mod tests {
         assert_eq!(value["summary"]["unpriced_models"][0], "unknown-model");
         assert_eq!(value["scan"]["malformed_lines"], 2);
         assert_eq!(value["scan"]["io_errors"], 1);
+        assert_eq!(value["scan"]["duplicate_usage_records"], 3);
+        assert!(diagnostics
+            .summary()
+            .ends_with(", 3 duplicate usage records skipped"));
+        assert!(!ScanDiagnostics::default().summary().contains("duplicate"));
+    }
+
+    #[test]
+    fn report_totals_saturate_instead_of_overflowing() {
+        let now = Utc::now();
+        let mut sessions = crate::sources::demo_sessions(now);
+        for session in &mut sessions {
+            session.input_tokens = u64::MAX;
+            session.unpriced_tokens = u64::MAX;
+        }
+        let report = build_json_report(&sessions, 7, now, None);
+        assert_eq!(report.summary.total_tokens, u64::MAX);
+        assert_eq!(report.summary.unpriced_tokens, u64::MAX);
     }
 }
