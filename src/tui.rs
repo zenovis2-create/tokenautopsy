@@ -284,7 +284,7 @@ mod tests {
     fn snapshot_panel_discloses_unpriced_usage_and_read_errors() {
         use ratatui::backend::TestBackend;
         let now = Utc::now();
-        let mut sessions = crate::sources::demo_sessions(now);
+        let mut sessions = crate::demo::demo_sessions(now);
         sessions[0].priced = false;
         sessions[0].unpriced_tokens = 120;
         sessions[0].top_reread_file = format!("/tmp/{}", "long-name".repeat(50));

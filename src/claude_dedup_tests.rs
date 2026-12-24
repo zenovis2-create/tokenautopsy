@@ -4,33 +4,11 @@
 //! totals from them, and only then renders them to JSONL. The oracle never calls
 //! the parser or the price table.
 use super::*;
+use crate::test_rng::Rng;
 use serde_json::json;
 
 const SEED: u64 = 0x5EED_2026_1224;
 const CASES: usize = 3000;
-
-/// xorshift64*: small, deterministic, no dependency.
-#[derive(Clone)]
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, n: u64) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) % n
-    }
-
-    fn chance(&mut self, percent: u64) -> bool {
-        self.below(100) < percent
-    }
-
-    fn shuffle<T>(&mut self, items: &mut [T]) {
-        for i in (1..items.len()).rev() {
-            items.swap(i, self.below(i as u64 + 1) as usize);
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Split {
@@ -686,4 +664,66 @@ fn synthetic_zero_usage_is_priced_but_synthetic_tokens_are_not() {
     let (sessions, _) = resolve(&[("a", &format!("{paid}\n{}", line("<synthetic>", 7)))]);
     assert_eq!(sessions[0].unpriced_models, ["<synthetic>"]);
     assert_eq!(sessions[0].unpriced_tokens, 7);
+}
+
+#[test]
+fn detail_keeps_the_earliest_time_the_file_calls_and_the_subagent_link() {
+    let line = |second: u32, output: u64, tool: Value| {
+        json!({"type": "assistant", "requestId": "r",
+            "timestamp": format!("2026-12-24T00:00:{second:02}Z"),
+            "message": {"id": "m", "model": "claude-opus-5-6",
+                "usage": {"output_tokens": output}, "content": [tool]}})
+        .to_string()
+    };
+    let tool = |id: &str, name: &str, input: Value| json!({"type": "tool_use", "id": id, "name": name, "input": input});
+    let text = [
+        line(
+            9,
+            5,
+            tool("a", "Read", json!({"file_path": "/f", "offset": 3})),
+        ),
+        line(4, 1, tool("b", "Edit", json!({"file_path": "/f"}))),
+        line(
+            6,
+            1,
+            tool("c", "NotebookEdit", json!({"notebook_path": "/n"})),
+        ),
+        line(7, 1, tool("d", "Bash", json!({"command": "x"}))),
+        line(
+            8,
+            1,
+            tool("a", "Read", json!({"file_path": "/f", "offset": 3})),
+        ),
+    ]
+    .join("\n");
+    let (sessions, _) = resolve(&[("/p/parent-id/subagents/x/agent-1.jsonl", &text)]);
+    let session = &sessions[0];
+    assert_eq!(session.id, "agent-1");
+    assert!(session.subagent);
+    assert_eq!(session.parent.as_deref(), Some("parent-id"));
+    let detail = session.detail.as_ref().unwrap();
+    assert_eq!(detail.responses.len(), 1);
+    assert_eq!(detail.responses[0].at, parse_ts("2026-12-24T00:00:04Z"));
+    assert_eq!(detail.responses[0].usage.output, 5);
+    let calls: Vec<_> = detail
+        .calls
+        .iter()
+        .map(|c| (c.path.as_str(), &c.action))
+        .collect();
+    let read = FileAction::Read("3||".into());
+    assert_eq!(
+        calls,
+        [
+            ("/f", &read),
+            ("/f", &FileAction::Change),
+            ("/n", &FileAction::Change)
+        ]
+    );
+
+    let named = |path: &str| subagent_from_path(Path::new(path));
+    assert_eq!(named("/p/agent-1.jsonl"), (true, None));
+    assert_eq!(named("/p/session.jsonl"), (false, None));
+    let rollout = "/s/rollout-2026-12-24T01-02-03-019f4c1a-6b7d.jsonl";
+    assert_eq!(id_from_path(Path::new(rollout)), "019f4c1a-6b7d");
+    assert_eq!(session_id("rollout-short"), "rollout-short");
 }

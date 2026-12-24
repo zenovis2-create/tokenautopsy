@@ -188,6 +188,59 @@ pub fn request_cost(model: &str, usage: &RequestUsage) -> (f64, bool) {
     }
 }
 
+/// Known cost of one request or session, split by token bucket.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct BucketCosts {
+    pub input: f64,
+    pub cache_write: f64,
+    pub cache_read: f64,
+    pub output: f64,
+}
+
+/// Split the cost of `usage` at the rates for a prompt of `prompt_tokens`.
+/// ensures: the four buckets add up to `request_cost` (or to `cost`, when
+/// called with 0 prompt tokens and no long writes) up to float rounding.
+pub fn bucket_costs(model: &str, usage: &RequestUsage, prompt_tokens: u64) -> Option<BucketCosts> {
+    let price = price_for(model, prompt_tokens)?;
+    let only = |part: RequestUsage| apply(price, &part);
+    let none = RequestUsage::default();
+    Some(BucketCosts {
+        input: only(RequestUsage {
+            input: usage.input,
+            ..none
+        }),
+        cache_write: only(RequestUsage {
+            cache_write: usage.cache_write,
+            cache_write_long: usage.cache_write_long,
+            ..none
+        }),
+        cache_read: only(RequestUsage {
+            cache_read: usage.cache_read,
+            ..none
+        }),
+        output: only(RequestUsage {
+            output: usage.output,
+            ..none
+        }),
+    })
+}
+
+/// Extra cost of having written `tokens` of this request's cache writes instead
+/// of reading them, at the request's own mix of write rates.
+/// requires: `tokens` <= the request's cache writes.
+/// ensures: `None` for an unpriced model; otherwise between 0 and the request's
+/// cache-write cost.
+pub fn write_over_read(model: &str, usage: &RequestUsage, tokens: u64) -> Option<f64> {
+    let price = price_for(model, usage.prompt_tokens())?;
+    let written = usage.total_cache_write();
+    if written == 0 {
+        return Some(0.0);
+    }
+    let long = usage.cache_write_long as f64 / written as f64;
+    let write_rate = long * price.cache_write_long.unwrap_or(price.cache_write)
+        + (1.0 - long) * price.cache_write;
+    Some((tokens as f64 * (write_rate - price.cache_read) / 1_000_000.0).max(0.0))
+}
 /// Price cumulative totals, where individual prompt sizes are unknown: always
 /// the lowest prompt-size tier and the short cache-write rate.
 /// Returns (cost_usd, was_model_priced).

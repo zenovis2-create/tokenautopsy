@@ -9,9 +9,50 @@ use std::path::{Path, PathBuf};
 
 use crate::pricing::{self, RequestUsage};
 
+/// One deduplicated Claude API response.
+#[derive(Debug, Clone)]
+pub struct Response {
+    /// Earliest timestamp logged for the response, the closest to its request.
+    pub at: Option<DateTime<Utc>>,
+    pub model: String,
+    pub usage: RequestUsage,
+    /// Written by a subagent, which has a cache of its own.
+    pub sidechain: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FileAction {
+    /// Requested offset, limit and pages, as one comparable value.
+    Read(String),
+    /// Edit, MultiEdit, Write or NotebookEdit.
+    Change,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileCall {
+    pub path: String,
+    pub action: FileAction,
+}
+
+/// What a Claude log offers beyond totals. File calls keep log order.
+#[derive(Debug, Clone, Default)]
+pub struct Detail {
+    pub responses: Vec<Response>,
+    pub calls: Vec<FileCall>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Session {
+    /// Log file stem; for Codex without the `rollout-<time>-` part.
+    pub id: String,
     pub source: &'static str, // "claude" | "codex"
+    pub subagent: bool,
+    /// Session that started this subagent, when the log's folder names it.
+    #[serde(skip)]
+    pub parent: Option<String>,
+    /// `None` for Codex, which only logs cumulative totals.
+    #[serde(skip)]
+    pub detail: Option<Detail>,
     pub started: Option<DateTime<Utc>>,
     /// Last filesystem activity observed for the session log.
     pub updated: Option<DateTime<Utc>>,
@@ -62,114 +103,6 @@ impl Session {
             self.cache_read_tokens as f64 / inp as f64
         }
     }
-}
-
-/// Deterministic, synthetic sessions used to record public demos without
-/// exposing local project names or log contents.
-pub fn demo_sessions(now: DateTime<Utc>) -> Vec<Session> {
-    let mut sessions = vec![
-        Session {
-            source: "claude",
-            started: Some(now - chrono::Duration::hours(2)),
-            updated: Some(now - chrono::Duration::hours(2)),
-            cwd: "/work/checkout".into(),
-            model: "claude-opus-5-6".into(),
-            input_tokens: 1_420_000,
-            cache_write_tokens: 340_000,
-            cache_read_tokens: 2_260_000,
-            output_tokens: 238_000,
-            cost_usd: 0.0,
-            priced: false,
-            unpriced_models: Vec::new(),
-            unpriced_tokens: 0,
-            reread_extras: 31,
-            top_reread_file: "/work/checkout/package-lock.json".into(),
-            top_reread_count: 12,
-        },
-        Session {
-            source: "codex",
-            started: Some(now - chrono::Duration::hours(8)),
-            updated: Some(now - chrono::Duration::hours(8)),
-            cwd: "/work/api".into(),
-            model: "gpt-6.3-astra".into(),
-            input_tokens: 2_870_000,
-            cache_write_tokens: 0,
-            cache_read_tokens: 4_040_000,
-            output_tokens: 694_000,
-            cost_usd: 0.0,
-            priced: false,
-            unpriced_models: Vec::new(),
-            unpriced_tokens: 0,
-            reread_extras: 0,
-            top_reread_file: String::new(),
-            top_reread_count: 0,
-        },
-        Session {
-            source: "claude",
-            started: Some(now - chrono::Duration::days(1)),
-            updated: Some(now - chrono::Duration::days(1)),
-            cwd: "/work/dashboard".into(),
-            model: "claude-sonnet-5-6".into(),
-            input_tokens: 780_000,
-            cache_write_tokens: 210_000,
-            cache_read_tokens: 1_310_000,
-            output_tokens: 176_000,
-            cost_usd: 0.0,
-            priced: false,
-            unpriced_models: Vec::new(),
-            unpriced_tokens: 0,
-            reread_extras: 19,
-            top_reread_file: "/work/dashboard/schema.graphql".into(),
-            top_reread_count: 9,
-        },
-        Session {
-            source: "claude",
-            started: Some(now - chrono::Duration::days(2)),
-            updated: Some(now - chrono::Duration::days(2)),
-            cwd: "/work/mobile".into(),
-            model: "claude-sonnet-5-6".into(),
-            input_tokens: 510_000,
-            cache_write_tokens: 130_000,
-            cache_read_tokens: 670_000,
-            output_tokens: 121_000,
-            cost_usd: 0.0,
-            priced: false,
-            unpriced_models: Vec::new(),
-            unpriced_tokens: 0,
-            reread_extras: 13,
-            top_reread_file: "/work/mobile/pnpm-lock.yaml".into(),
-            top_reread_count: 7,
-        },
-        Session {
-            source: "codex",
-            started: Some(now - chrono::Duration::days(3)),
-            updated: Some(now - chrono::Duration::days(3)),
-            cwd: "/work/docs".into(),
-            model: "gpt-6.3-astra".into(),
-            input_tokens: 390_000,
-            cache_write_tokens: 0,
-            cache_read_tokens: 610_000,
-            output_tokens: 83_000,
-            cost_usd: 0.0,
-            priced: false,
-            unpriced_models: Vec::new(),
-            unpriced_tokens: 0,
-            reread_extras: 0,
-            top_reread_file: String::new(),
-            top_reread_count: 0,
-        },
-    ];
-
-    for session in &mut sessions {
-        (session.cost_usd, session.priced) = pricing::cost(
-            &session.model,
-            session.input_tokens,
-            session.cache_write_tokens,
-            session.cache_read_tokens,
-            session.output_tokens,
-        );
-    }
-    sessions
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -356,13 +289,40 @@ fn open_log(path: &Path, diagnostics: &mut ScanDiagnostics) -> Option<BufReader<
 struct ClaudeRecord {
     /// (message.id, requestId). `None` when the line has no message id.
     key: Option<(String, String)>,
-    model: String,
-    usage: RequestUsage,
+    response: Response,
 }
 
-struct ReadCall {
+struct ToolCall {
     tool_use_id: Option<String>,
-    file_path: String,
+    call: FileCall,
+}
+
+/// Session id for a log path: the file stem, minus Codex's `rollout-<time>-`.
+pub fn session_id(stem: &str) -> &str {
+    const TIME: usize = "2026-12-24T00-00-00-".len();
+    stem.strip_prefix("rollout-")
+        .and_then(|rest| rest.get(TIME..))
+        .filter(|id| !id.is_empty())
+        .unwrap_or(stem)
+}
+
+fn id_from_path(path: &Path) -> String {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    session_id(&stem).to_string()
+}
+
+/// (is a subagent log, id of the session that started it).
+/// Claude Code stores these as `<session id>/subagents/**/agent-*.jsonl`; older
+/// versions put `agent-*.jsonl` beside the sessions, which names no parent.
+fn subagent_from_path(path: &Path) -> (bool, Option<String>) {
+    let parent = path
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "subagents"))
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned());
+    let named = id_from_path(path).starts_with("agent-");
+    (named || parent.is_some(), parent)
 }
 
 /// One Claude log before duplicates are resolved across the whole scan.
@@ -372,7 +332,7 @@ struct ClaudeFile {
     started: Option<DateTime<Utc>>,
     cwd: Option<String>,
     records: Vec<ClaudeRecord>,
-    reads: Vec<ReadCall>,
+    calls: Vec<ToolCall>,
 }
 
 fn token_field(object: &Value, name: &str) -> Option<u64> {
@@ -384,6 +344,28 @@ fn non_empty_string(value: Option<&Value>) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// The file read or changed by one tool_use block, if it is such a call.
+fn file_call(item: &Value) -> Option<FileCall> {
+    if item.get("type").and_then(Value::as_str) != Some("tool_use") {
+        return None;
+    }
+    let input = item.get("input")?;
+    let (field, action) = match item.get("name").and_then(Value::as_str)? {
+        "Read" => {
+            let part = |name| input.get(name).map(Value::to_string).unwrap_or_default();
+            let range = ["offset", "limit", "pages"].map(part).join("|");
+            ("file_path", FileAction::Read(range))
+        }
+        "Edit" | "MultiEdit" | "Write" => ("file_path", FileAction::Change),
+        "NotebookEdit" => ("notebook_path", FileAction::Change),
+        _ => return None,
+    };
+    Some(FileCall {
+        path: input.get(field)?.as_str()?.to_string(),
+        action,
+    })
 }
 
 /// Split cache writes by lifetime. The total field is authoritative; whatever
@@ -433,7 +415,7 @@ fn parse_claude_lines(
         started: None,
         cwd: None,
         records: Vec::new(),
-        reads: Vec::new(),
+        calls: Vec::new(),
     };
     for line in reader.lines() {
         let line = match line {
@@ -473,24 +455,22 @@ fn parse_claude_lines(
         let request_id = non_empty_string(v.get("requestId")).unwrap_or_default();
         file.records.push(ClaudeRecord {
             key: non_empty_string(msg.get("id")).map(|id| (id, request_id)),
-            model: model.to_string(),
-            usage: claude_usage(usage),
+            response: Response {
+                at: v
+                    .get("timestamp")
+                    .and_then(Value::as_str)
+                    .and_then(parse_ts),
+                model: model.to_string(),
+                usage: claude_usage(usage),
+                sidechain: v.get("isSidechain").and_then(Value::as_bool) == Some(true),
+            },
         });
         let content = msg.get("content").and_then(Value::as_array);
         for item in content.into_iter().flatten() {
-            if item.get("type").and_then(Value::as_str) != Some("tool_use")
-                || item.get("name").and_then(Value::as_str) != Some("Read")
-            {
-                continue;
-            }
-            if let Some(file_path) = item
-                .get("input")
-                .and_then(|input| input.get("file_path"))
-                .and_then(Value::as_str)
-            {
-                file.reads.push(ReadCall {
+            if let Some(call) = file_call(item) {
+                file.calls.push(ToolCall {
                     tool_use_id: non_empty_string(item.get("id")),
-                    file_path: file_path.to_string(),
+                    call,
                 });
             }
         }
@@ -499,12 +479,12 @@ fn parse_claude_lines(
 }
 
 /// Total order used to pick one of several disagreeing copies of a response.
-fn snapshot_rank(record: &ClaudeRecord) -> (u64, u64, RequestUsage, &str) {
+fn snapshot_rank(response: &Response) -> (u64, u64, RequestUsage, &str) {
     (
-        record.usage.output,
-        record.usage.total_tokens(),
-        record.usage,
-        &record.model,
+        response.usage.output,
+        response.usage.total_tokens(),
+        response.usage,
+        &response.model,
     )
 }
 
@@ -514,13 +494,14 @@ fn snapshot_rank(record: &ClaudeRecord) -> (u64, u64, RequestUsage, &str) {
 /// ensures:
 /// - each unique (message.id, requestId) contributes usage exactly once across
 ///   all files; when copies disagree the one with the most output tokens is
-///   kept whole (streaming snapshots), never summed;
+///   kept whole (streaming snapshots), never summed; its time is the earliest
+///   time of any copy;
 /// - records without message.id are all counted individually;
-/// - `Read` calls are counted once per tool_use id; calls without id each count;
+/// - file calls are counted once per tool_use id; calls without id each count;
 /// - a duplicated response or call belongs to the earliest-started file holding
 ///   it (files without a start time last, ties by path), so the result does not
 ///   depend on the order of `files`;
-/// - a file left owning nothing yields no session.
+/// - a file left owning no response and no `Read` call yields no session.
 ///
 /// invariants: totals never exceed the plain per-line sum; sums saturate instead
 ///   of overflowing; the session totals sum to the report total.
@@ -530,61 +511,84 @@ fn resolve_claude(mut files: Vec<ClaudeFile>, diagnostics: &mut ScanDiagnostics)
     });
 
     // Files are in ownership order, so the first sighting of a key owns it.
-    let mut kept: Vec<(usize, &ClaudeRecord)> = Vec::new();
+    let mut kept: Vec<(usize, Response)> = Vec::new();
     let mut by_key: HashMap<&(String, String), usize> = HashMap::new();
     for (owner, file) in files.iter().enumerate() {
-        for record in &file.records {
-            if let Some(key) = &record.key {
+        for ClaudeRecord { key, response } in &file.records {
+            if let Some(key) = key {
                 if let Some(&index) = by_key.get(key) {
                     diagnostics.duplicate_usage_records += 1;
-                    if snapshot_rank(record) > snapshot_rank(kept[index].1) {
-                        kept[index].1 = record;
+                    let best = &mut kept[index].1;
+                    let at = best.at.into_iter().chain(response.at).min();
+                    let sidechain = best.sidechain || response.sidechain;
+                    if snapshot_rank(response) > snapshot_rank(best) {
+                        *best = response.clone();
                     }
+                    (best.at, best.sidechain) = (at, sidechain);
                     continue;
                 }
                 by_key.insert(key, kept.len());
             }
-            kept.push((owner, record));
+            kept.push((owner, response.clone()));
         }
     }
-    let mut owned: Vec<Vec<&ClaudeRecord>> = files.iter().map(|_| Vec::new()).collect();
-    for (owner, record) in kept {
-        owned[owner].push(record);
+    let mut owned: Vec<Vec<Response>> = files.iter().map(|_| Vec::new()).collect();
+    for (owner, response) in kept {
+        owned[owner].push(response);
     }
 
     let mut seen_tools: HashSet<&str> = HashSet::new();
     let mut sessions = Vec::new();
-    for (file, records) in files.iter().zip(&owned) {
-        let mut reads: BTreeMap<&str, u64> = BTreeMap::new();
-        for call in &file.reads {
-            let first_sighting = match &call.tool_use_id {
+    for (file, responses) in files.iter().zip(owned) {
+        let mut calls: Vec<FileCall> = Vec::new();
+        for ToolCall { tool_use_id, call } in &file.calls {
+            let first_sighting = match tool_use_id {
                 Some(id) => seen_tools.insert(id),
                 None => true,
             };
             if first_sighting {
-                let count = reads.entry(&call.file_path).or_insert(0);
-                *count = count.saturating_add(1);
+                calls.push(call.clone());
             }
         }
-        if records.is_empty() && reads.is_empty() {
+        let reads = calls.iter().any(|c| c.action != FileAction::Change);
+        if responses.is_empty() && !reads {
             diagnostics.files_fully_duplicated += 1;
             continue;
         }
-        sessions.push(claude_session(file, records, &reads));
+        let (subagent, parent) = subagent_from_path(&file.path);
+        let mut session = claude_session(
+            id_from_path(&file.path),
+            file.cwd.clone().unwrap_or_default(),
+            Detail { responses, calls },
+        );
+        session.started = file.started;
+        session.updated = file.updated;
+        session.subagent = subagent;
+        session.parent = parent;
+        if session.model.is_empty() {
+            // The file owns only read calls, no usage.
+            session.model = file.records[0].response.model.clone();
+        }
+        sessions.push(session);
     }
     sessions
 }
 
-fn claude_session(
-    file: &ClaudeFile,
-    records: &[&ClaudeRecord],
-    reads: &BTreeMap<&str, u64>,
-) -> Session {
+/// Totals of one Claude session, derived from its deduplicated detail.
+/// Times and subagent links are left for the caller to fill in.
+pub fn claude_session(id: String, cwd: String, detail: Detail) -> Session {
+    let mut reads: BTreeMap<&str, u64> = BTreeMap::new();
+    for call in &detail.calls {
+        if call.action != FileAction::Change {
+            let count = reads.entry(&call.path).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+    }
     let mut total = RequestUsage::default();
     let mut model_tokens: BTreeMap<&str, u64> = BTreeMap::new();
     let mut unpriced: BTreeMap<&str, u64> = BTreeMap::new();
     let mut cost_usd = 0.0;
-    for record in records {
+    for record in &detail.responses {
         let usage = &record.usage;
         total.input = total.input.saturating_add(usage.input);
         total.cache_write = total.cache_write.saturating_add(usage.cache_write);
@@ -609,29 +613,32 @@ fn claude_session(
         }
     }
     // Claude Code can switch models inside one session: display the model
-    // responsible for most tokens. A file may own only read calls, no usage.
+    // responsible for most tokens.
     let model = model_tokens
         .iter()
         .max_by_key(|(_, tokens)| **tokens)
         .map(|(model, _)| model.to_string())
-        .or_else(|| file.records.first().map(|r| r.model.clone()))
         .unwrap_or_default();
 
     let mut reread_extras: u64 = 0;
     let mut top_reread_file = "";
     let mut top_reread_count: u64 = 0;
-    for (path, count) in reads {
+    for (path, count) in &reads {
         reread_extras = reread_extras.saturating_add(count - 1);
         if *count > top_reread_count {
             top_reread_count = *count;
             top_reread_file = path;
         }
     }
+    let top_reread_file = top_reread_file.to_string();
     Session {
+        id,
         source: "claude",
-        started: file.started,
-        updated: file.updated,
-        cwd: file.cwd.clone().unwrap_or_default(),
+        subagent: false,
+        parent: None,
+        started: None,
+        updated: None,
+        cwd,
         model,
         input_tokens: total.input,
         cache_write_tokens: total.total_cache_write(),
@@ -644,8 +651,9 @@ fn claude_session(
             .values()
             .fold(0, |sum, tokens| sum.saturating_add(*tokens)),
         reread_extras,
-        top_reread_file: top_reread_file.to_string(),
+        top_reread_file,
         top_reread_count,
+        detail: Some(detail),
     }
 }
 
@@ -738,7 +746,11 @@ fn parse_codex(path: &Path, diagnostics: &mut ScanDiagnostics) -> Option<Session
         input_total.saturating_add(output)
     };
     Some(Session {
+        id: id_from_path(path),
         source: "codex",
+        subagent: false,
+        parent: None,
+        detail: None,
         started,
         updated: None,
         cwd: cwd.unwrap_or_default(),
@@ -862,28 +874,6 @@ mod tests {
     }
 
     #[test]
-    fn demo_costs_are_derived_from_the_price_table() {
-        let now = Utc::now();
-        let sessions = demo_sessions(now);
-        let total: f64 = sessions.iter().map(|s| s.cost_usd).sum();
-
-        assert_eq!(sessions.len(), 5);
-        for session in &sessions {
-            let (expected, priced) = pricing::cost(
-                &session.model,
-                session.input_tokens,
-                session.cache_write_tokens,
-                session.cache_read_tokens,
-                session.output_tokens,
-            );
-            assert!((session.cost_usd - expected).abs() < f64::EPSILON);
-            assert_eq!(session.priced, priced);
-        }
-        assert!((total - 78.21).abs() < 0.000_001);
-        assert_eq!(sessions.iter().map(|s| s.reread_extras).sum::<u64>(), 63);
-    }
-
-    #[test]
     fn diagnostics_distinguish_missing_roots_and_unreadable_roots() {
         let home = temp_jsonl("scan-home", "");
         std::fs::remove_file(&home).unwrap();
@@ -936,7 +926,7 @@ mod tests {
 
     #[test]
     fn known_zero_and_unpriced_zero_have_different_labels() {
-        let mut session = demo_sessions(Utc::now()).remove(0);
+        let mut session = crate::demo::demo_sessions(Utc::now()).remove(0);
         session.cost_usd = 0.0;
         assert_eq!(session.cost_label(), "$0.00");
         session.priced = false;
@@ -1008,8 +998,11 @@ mod tests {
 
     #[test]
     fn cache_share_counts_cache_writes_as_uncached_input() {
-        let session = &demo_sessions(Utc::now())[0];
-        let expected = 2_260_000.0 / (1_420_000.0 + 340_000.0 + 2_260_000.0);
+        let session = &crate::demo::demo_sessions(Utc::now())[0];
+        let uncached = session.input_tokens + session.cache_write_tokens;
+        let cached = session.cache_read_tokens;
+        assert!(uncached > 0 && cached > 0);
+        let expected = cached as f64 / (uncached + cached) as f64;
 
         assert!((session.cache_share() - expected).abs() < f64::EPSILON);
     }
