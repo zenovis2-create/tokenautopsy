@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::pricing::{self, RequestUsage};
+use crate::text::printable;
 
 /// One deduplicated Claude API response.
 #[derive(Debug, Clone)]
@@ -308,7 +309,7 @@ pub fn session_id(stem: &str) -> &str {
 
 fn id_from_path(path: &Path) -> String {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    session_id(&stem).to_string()
+    printable(session_id(&stem))
 }
 
 /// (is a subagent log, id of the session that started it).
@@ -320,7 +321,7 @@ fn subagent_from_path(path: &Path) -> (bool, Option<String>) {
         .find(|dir| dir.file_name().is_some_and(|name| name == "subagents"))
         .and_then(Path::parent)
         .and_then(Path::file_name)
-        .map(|name| name.to_string_lossy().into_owned());
+        .map(|name| printable(&name.to_string_lossy()));
     let named = id_from_path(path).starts_with("agent-");
     (named || parent.is_some(), parent)
 }
@@ -363,7 +364,7 @@ fn file_call(item: &Value) -> Option<FileCall> {
         _ => return None,
     };
     Some(FileCall {
-        path: input.get(field)?.as_str()?.to_string(),
+        path: printable(input.get(field)?.as_str()?),
         action,
     })
 }
@@ -433,7 +434,7 @@ fn parse_claude_lines(
             }
         };
         if file.cwd.is_none() {
-            file.cwd = v.get("cwd").and_then(Value::as_str).map(str::to_string);
+            file.cwd = v.get("cwd").and_then(Value::as_str).map(printable);
         }
         if file.started.is_none() {
             file.started = v
@@ -460,7 +461,7 @@ fn parse_claude_lines(
                     .get("timestamp")
                     .and_then(Value::as_str)
                     .and_then(parse_ts),
-                model: model.to_string(),
+                model: printable(model),
                 usage: claude_usage(usage),
                 sidechain: v.get("isSidechain").and_then(Value::as_bool) == Some(true),
             },
@@ -689,12 +690,12 @@ fn parse_codex(path: &Path, diagnostics: &mut ScanDiagnostics) -> Option<Session
             if let Some(payload) = obj.get("payload") {
                 if let Some(c) = payload.get("cwd").and_then(|x| x.as_str()) {
                     if cwd.is_none() {
-                        cwd = Some(c.to_string());
+                        cwd = Some(printable(c));
                     }
                 }
                 if model.is_empty() {
                     if let Some(m) = payload.get("model").and_then(|x| x.as_str()) {
-                        model = m.to_string();
+                        model = printable(m);
                     }
                 }
                 if payload.get("type").and_then(|x| x.as_str()) == Some("token_count") {
@@ -717,7 +718,7 @@ fn parse_codex(path: &Path, diagnostics: &mut ScanDiagnostics) -> Option<Session
             }
             if model.is_empty() {
                 if let Some(m) = obj.get("model").and_then(|x| x.as_str()) {
-                    model = m.to_string();
+                    model = printable(m);
                 }
             }
         } else {
@@ -725,10 +726,11 @@ fn parse_codex(path: &Path, diagnostics: &mut ScanDiagnostics) -> Option<Session
         }
     }
 
+    // The input total includes both cache fields, so together they cannot exceed it.
     let (input_total, cached, cache_write, output) = total?;
-    let input = input_total
-        .saturating_sub(cached)
-        .saturating_sub(cache_write);
+    let cached = cached.min(input_total);
+    let cache_write = cache_write.min(input_total - cached);
+    let input = input_total - cached - cache_write;
     let (cost_usd, priced) = pricing::cost(&model, input, cache_write, cached, output);
     let model = if model.is_empty() {
         String::from("codex")
@@ -844,6 +846,28 @@ mod tests {
         assert_eq!(session.cache_write_tokens, 300);
         assert_eq!(session.output_tokens, 220);
         assert!(session.priced);
+    }
+
+    #[test]
+    fn log_text_cannot_steer_the_terminal() {
+        let line = r#"{"type":"assistant","cwd":"/work/a\u001b[2Jpp","message":{"model":"local\u001b[31m\n1 FAKE","usage":{"input_tokens":1},"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/work/a\rb\u202e.ts"}},{"type":"tool_use","name":"Read","input":{"file_path":"/work/a\rb\u202e.ts"}}]}}"#;
+        let path = temp_jsonl("claude-escapes", line);
+        let session = parse_claude(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(session.cwd, "/work/a?[2Jpp");
+        assert_eq!(session.unpriced_models, ["local?[31m?1 FAKE"]);
+        assert_eq!(session.top_reread_file, "/work/a?b?.ts");
+    }
+
+    #[test]
+    fn codex_cache_fields_never_exceed_the_input_total() {
+        let line = r#"{"payload":{"model":"gpt-5-codex","type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":80,"cache_write_input_tokens":50,"output_tokens":10}}}}"#;
+        let path = temp_jsonl("codex-overlap", line);
+        let session = parse_codex(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(session.cache_read_tokens, 80);
+        assert_eq!(session.cache_write_tokens, 20);
+        assert_eq!(session.total_tokens(), 110);
     }
 
     #[test]

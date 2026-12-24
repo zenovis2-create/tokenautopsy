@@ -79,10 +79,22 @@ fn generate(rng: &mut Rng, reached: &mut BTreeMap<&'static str, usize>) -> Case 
                     FileAction::Read(String::new())
                 },
             });
-            let detail = Detail {
+            let mut detail = Detail {
                 calls: calls.collect(),
                 ..demo[0].detail.clone().unwrap()
             };
+            if rng.chance(40) {
+                hit("private model name");
+                let name = format!(r"C:\{}\{}", secret(rng, "dir"), secret(rng, "model"));
+                for r in detail.responses.iter_mut().skip(rng.below(100) as usize) {
+                    r.model = name.clone();
+                }
+            }
+            if rng.chance(20) {
+                hit("private prefix on a priced model");
+                detail.responses[0].model =
+                    format!("{}/anthropic/claude-opus-5-6", secret(rng, "gateway"));
+            }
             claude_session(id, cwd, detail)
         };
         if rng.chance(20) {
@@ -147,7 +159,7 @@ fn property_no_original_name_survives_redaction() {
         assert_eq!(format!("{again:?}"), format!("{redacted:?}"));
     }
     println!("seed {SEED:#x}, {CASES} cases, branches reached: {reached:?}");
-    assert_eq!(reached.len(), 8, "generator missed a branch: {reached:?}");
+    assert_eq!(reached.len(), 10, "generator missed a branch: {reached:?}");
     assert!(reached.values().all(|hits| *hits >= 20), "{reached:?}");
 }
 
@@ -160,17 +172,37 @@ fn only_visible_columns(sessions: &mut [Session]) {
     }
 }
 
+/// Leaves the model names of the log in place, as before the review.
+fn model_names_kept(sessions: &mut [Session]) {
+    let kept: Vec<_> = sessions
+        .iter()
+        .map(|s| (s.model.clone(), s.unpriced_models.clone()))
+        .collect();
+    redact(sessions);
+    for (session, kept) in sessions.iter_mut().zip(kept) {
+        (session.model, session.unpriced_models) = kept;
+    }
+}
+
 #[test]
 fn control_partial_redaction_is_caught() {
-    let mut rng = Rng(SEED);
-    let failing = (0..CASES)
-        .filter(|_| {
-            let case = generate(&mut rng, &mut BTreeMap::new());
-            leaks(&case, only_visible_columns) > 0
-        })
-        .count();
-    println!("redacting only visible columns fails {failing}/{CASES} cases (seed {SEED:#x})");
-    assert!(failing > CASES / 2);
+    for (name, wrong) in [
+        (
+            "only visible columns",
+            only_visible_columns as fn(&mut [Session]),
+        ),
+        ("model names kept", model_names_kept),
+    ] {
+        let mut rng = Rng(SEED);
+        let failing = (0..CASES)
+            .filter(|_| {
+                let case = generate(&mut rng, &mut BTreeMap::new());
+                leaks(&case, wrong) > 0
+            })
+            .count();
+        println!("{name} fails {failing}/{CASES} cases (seed {SEED:#x})");
+        assert!(failing > CASES / 4, "{name}: {failing}");
+    }
 }
 
 #[test]

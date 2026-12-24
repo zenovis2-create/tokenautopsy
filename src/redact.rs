@@ -1,4 +1,5 @@
 //! `--redact`: neutral labels for everything that identifies local work.
+use crate::pricing;
 use crate::report::ranked_order;
 use crate::sources::Session;
 use std::collections::HashMap;
@@ -31,20 +32,34 @@ impl Labels {
     }
 }
 
-/// Replace project folders, file paths and session ids in place.
+/// Priced models keep their plain public name. Any other name was typed in by
+/// someone (a local model, a path, a deployment), so it gets a label.
+fn model_label(models: &mut Labels, model: &str) -> String {
+    if matches!(model, "" | "<synthetic>") {
+        model.to_string()
+    } else if pricing::price_for(model, 0).is_some() {
+        pricing::canonical_id(model)
+    } else {
+        format!("model-{}", models.number(model))
+    }
+}
+
+/// Replace project folders, file paths, session ids and unknown model names in
+/// place.
 ///
-/// ensures: no original cwd, file name or id is left in any `Session` field, so
+/// ensures: no original cwd, file name, id or unpriced model name is left in any `Session` field, so
 ///   nothing rendered from the sessions afterwards can show one; equal originals
 ///   get equal labels, and the labels depend only on the sessions themselves, so
 ///   every command gives the same labels for the same logs. `session-N` is the
 ///   session at rank N of the report.
 ///
-/// Only a short alphanumeric extension of a file survives. Model names, times and
-/// amounts are kept.
+/// Only a short alphanumeric extension of a file survives. Names of priced models,
+/// times and amounts are kept.
 pub fn redact(sessions: &mut [Session]) {
     let mut ids = Labels::default();
     let mut projects = Labels::default();
     let mut files = Labels::default();
+    let mut models = Labels::default();
     // Number in report order first, so the files a report shows come early.
     let order = ranked_order(sessions);
     for session in order.iter().map(|&index| &sessions[index]) {
@@ -69,8 +84,17 @@ pub fn redact(sessions: &mut [Session]) {
         if !session.top_reread_file.is_empty() {
             session.top_reread_file = files.file(&session.top_reread_file);
         }
-        for call in session.detail.iter_mut().flat_map(|d| &mut d.calls) {
-            call.path = files.file(&call.path);
+        session.model = model_label(&mut models, &session.model);
+        for model in &mut session.unpriced_models {
+            *model = model_label(&mut models, model);
+        }
+        if let Some(detail) = &mut session.detail {
+            for call in &mut detail.calls {
+                call.path = files.file(&call.path);
+            }
+            for response in &mut detail.responses {
+                response.model = model_label(&mut models, &response.model);
+            }
         }
     }
 }

@@ -103,7 +103,7 @@ fn strip_date(id: &str) -> &str {
 /// ensures: only decorations that never change the price are removed (case,
 /// Anthropic provider prefix, bracket suffix, Bedrock revision, `-latest`, release date);
 /// every other difference survives, so an unknown variant cannot match a row.
-fn canonical_id(model: &str) -> String {
+pub fn canonical_id(model: &str) -> String {
     let lower = model.trim().to_lowercase();
     let mut id = lower.as_str();
     for prefix in ["anthropic/", "anthropic."] {
@@ -123,6 +123,11 @@ fn canonical_id(model: &str) -> String {
     }
     id = id.strip_suffix("-latest").unwrap_or(id);
     strip_date(id).to_string()
+}
+
+/// Whether two logged names mean the same model (aliases, dates and suffixes aside).
+pub fn same_model(a: &str, b: &str) -> bool {
+    a == b || canonical_id(a) == canonical_id(b)
 }
 
 /// Standard rate for one request with `prompt_tokens` of total input.

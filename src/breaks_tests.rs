@@ -18,6 +18,7 @@ fn start() -> DateTime<Utc> {
 fn generate(rng: &mut Rng) -> Vec<Response> {
     let mut now = start();
     let mut ordinal = 0;
+    let mut model = "claude-opus-5-6";
     (0..rng.below(12))
         .map(|_| {
             let gap = match rng.below(12) {
@@ -52,16 +53,28 @@ fn generate(rng: &mut Rng) -> Vec<Response> {
                 input: ordinal * 10 + rng.below(10),
                 cache_write: written - long,
                 cache_write_long: long,
-                cache_read: rng.below(4) * rng.below(150_000),
+                // Mostly cold; sometimes the prefix is still there.
+                cache_read: match rng.below(5) {
+                    0..=2 => rng.below(15_000),
+                    _ => rng.below(450_000),
+                },
                 output: rng.below(5_000),
             };
-            let models = ["claude-opus-5-6", "claude-haiku-5-5", "unknown-local"];
+            if rng.chance(20) {
+                let models = [
+                    "claude-opus-5-6",
+                    "claude-opus-5-6-20261101",
+                    "claude-haiku-5-5",
+                    "unknown-local",
+                ];
+                model = models[rng.below(4) as usize];
+            }
             Response {
                 at: (!rng.chance(8)).then_some(now),
                 model: if notice {
                     "<synthetic>".into()
                 } else {
-                    models[rng.below(3) as usize].into()
+                    model.into()
                 },
                 usage: if notice {
                     RequestUsage::default()
@@ -79,7 +92,7 @@ fn rates(r: &Response) -> Option<[f64; 3]> {
     let u = r.usage;
     let prompt = u.input + u.cache_write + u.cache_write_long + u.cache_read;
     match r.model.as_str() {
-        "claude-opus-5-6" => Some([5.0, 8.0, 0.2]),
+        "claude-opus-5-6" | "claude-opus-5-6-20261101" => Some([5.0, 8.0, 0.2]),
         "claude-haiku-5-5" if prompt <= 100_000 => Some([0.125, 0.2, 0.01]),
         "claude-haiku-5-5" => Some([0.625, 1.0, 0.05]),
         _ => None,
@@ -92,7 +105,7 @@ type Found = (i64, i64, i64, u64, Option<f64>);
 /// `ordered` is the generated truth. Also names the branches reached.
 fn oracle(ordered: &[Response], hit: &mut Vec<&'static str>) -> Vec<Found> {
     let mut found = Vec::new();
-    let mut last: Option<(i64, u64)> = None;
+    let mut last: Option<(i64, u64, &str)> = None;
     let mut long_lived = false;
     for r in ordered {
         let Some(at) = r.at else {
@@ -111,7 +124,8 @@ fn oracle(ordered: &[Response], hit: &mut Vec<&'static str>) -> Vec<Found> {
             continue;
         }
         let now = (at - start()).num_seconds();
-        if let Some((before, previous_context)) = last {
+        let family = &r.model[..r.model.len().min(15)];
+        if let Some((before, previous_context, previous_family)) = last {
             let away = now - before;
             let ttl = if long_lived { 3600 } else { 300 };
             if away == 0 {
@@ -126,13 +140,21 @@ fn oracle(ordered: &[Response], hit: &mut Vec<&'static str>) -> Vec<Found> {
             if away > ttl && short + long < 20_000 {
                 hit.push("cold but small write");
             }
-            if away > ttl && short + long >= 20_000 {
-                let rebuilt = if short + long < previous_context {
+            let lost = previous_context - previous_context.min(u.cache_read);
+            if away <= ttl || short + long < 20_000 {
+            } else if family != previous_family {
+                hit.push("model changed");
+            } else if context * 2 < previous_context {
+                hit.push("context was cut");
+            } else if lost < 20_000 {
+                hit.push("still served from cache");
+            } else {
+                let rebuilt = if short + long < lost {
                     hit.push("rebuilt all written");
                     short + long
                 } else {
-                    hit.push("rebuilt capped by previous context");
-                    previous_context
+                    hit.push("rebuilt capped by lost context");
+                    lost
                 };
                 hit.push(if long_lived { "1h break" } else { "5m break" });
                 let extra = rates(r).map(|[w5, w1h, read]| {
@@ -150,7 +172,7 @@ fn oracle(ordered: &[Response], hit: &mut Vec<&'static str>) -> Vec<Found> {
         if short + long > 0 {
             long_lived = long > short;
         }
-        last = Some((now, context));
+        last = Some((now, context, family));
     }
     found
 }
@@ -220,7 +242,7 @@ fn property_breaks_match_the_generated_timeline_in_any_order() {
         }
     }
     println!("seed {SEED:#x}, {CASES} cases, branches reached: {reached:?}");
-    assert_eq!(reached.len(), 14, "generator missed a branch: {reached:?}");
+    assert_eq!(reached.len(), 17, "generator missed a branch: {reached:?}");
     assert!(reached.values().all(|hits| *hits >= 20), "{reached:?}");
 }
 
@@ -229,6 +251,18 @@ fn always_one_hour(responses: &[Response]) -> Vec<Break> {
     let mut breaks = find_breaks(responses);
     breaks.retain(|b| b.away_seconds > LONG_TTL_SECONDS);
     breaks
+}
+
+/// The rule before the review: any large write after a long gap is a rebuild,
+/// whatever the model, the size of the context or what the cache still served.
+fn any_large_write(responses: &[Response]) -> Vec<Break> {
+    let mut plain = responses.to_vec();
+    for r in &mut plain {
+        r.usage.input = r.usage.input.saturating_add(r.usage.cache_read);
+        r.usage.cache_read = 0;
+        r.model = "claude-opus-5-6".into();
+    }
+    find_breaks(&plain)
 }
 
 /// Trusts the order of the log instead of the timestamps.
@@ -242,6 +276,7 @@ fn control_ignoring_the_lifetime_or_the_order_violates_the_property() {
     let cases: Vec<_> = (0..CASES).map(|_| generate(&mut rng)).collect();
     for (name, wrong) in [
         ("fixed one-hour lifetime", always_one_hour as Implementation),
+        ("any large write", any_large_write),
         ("log order", log_order),
     ] {
         let failing = cases.iter().filter(|c| check(c, 1, wrong).is_err());
@@ -261,6 +296,34 @@ fn response(at: &str, write: u64) -> Response {
         },
         sidechain: false,
     }
+}
+
+/// The three false alarms and the compaction found in review, one by one.
+#[test]
+fn a_write_that_was_due_anyway_is_not_a_break() {
+    let first = response("2026-12-24T00:00:00Z", 100_000);
+    let later = |write: u64, read: u64| {
+        let mut r = response("2026-12-24T02:00:00Z", write);
+        r.usage.cache_read = read;
+        r
+    };
+    let real = find_breaks(&[first.clone(), later(90_000, 14_000)]);
+    assert_eq!((real.len(), real[0].rebuilt_tokens), (1, 86_000));
+
+    let mut switched = later(100_000, 0);
+    switched.model = "claude-sonnet-5-6".into();
+    let served = later(25_000, 100_000);
+    let compacted = later(30_000, 0);
+    for due in [switched, served, compacted] {
+        assert!(find_breaks(&[first.clone(), due]).is_empty());
+    }
+
+    // One-hour prefix still alive behind a short-lived five-minute write.
+    let mut short = response("2026-12-24T00:02:00Z", 0);
+    (short.usage.cache_write, short.usage.cache_read) = (30_000, 100_000);
+    let mut back = response("2026-12-24T00:10:00Z", 0);
+    (back.usage.cache_write, back.usage.cache_read) = (25_000, 130_000);
+    assert!(find_breaks(&[first, short, back]).is_empty());
 }
 
 #[test]
@@ -293,8 +356,10 @@ fn unknown_prices_and_an_empty_window_are_stated() {
     let mut session = crate::demo::demo_sessions(Utc::now()).remove(0);
     let mut returning = response("2026-12-24T09:00:00Z", 50_000);
     returning.model = "unknown-local".into();
+    let mut before = returning.clone();
+    before.at = "2026-12-24T00:00:00Z".parse().ok();
     session.detail = Some(Detail {
-        responses: vec![response("2026-12-24T00:00:00Z", 50_000), returning],
+        responses: vec![before, returning],
         calls: Vec::new(),
     });
     let sessions = [session];

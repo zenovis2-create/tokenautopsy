@@ -386,7 +386,12 @@ struct Driver {
 /// 5. otherwise the largest token bucket.
 fn driver(session: &Session, buckets: &[Bucket], detail: Option<&PerResponse>) -> Driver {
     let cost = session.cost_usd;
-    let of_cost = |part: f64| format!("{} of the known cost (${part:.2})", percent(part / cost));
+    let of_cost = |part: f64| {
+        format!(
+            "{} of this session's known cost (${part:.2})",
+            percent(part / cost)
+        )
+    };
     if cost <= 0.0 || buckets.is_empty() {
         return Driver {
             rule: Rule::NoKnownCost,

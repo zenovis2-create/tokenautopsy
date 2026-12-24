@@ -51,13 +51,22 @@ pub fn width(text: &str) -> usize {
     ratatui::text::Span::raw(text).width()
 }
 
-/// Shorten to `max` columns, marking the cut. Control characters from log
-/// values are replaced so they cannot reach the terminal.
+/// Replace characters that could steer the terminal or reorder a line: control
+/// characters (escape sequences, line breaks) and bidirectional overrides.
+/// Every string taken from a log or a log's file name passes through here.
+pub fn printable(text: &str) -> String {
+    let unsafe_char = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    text.chars()
+        .map(|c| if unsafe_char(c) { '?' } else { c })
+        .collect()
+}
+
+/// Shorten to `max` columns, marking the cut.
 pub fn clip(text: &str, max: usize) -> String {
-    let clean: String = text
-        .chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect();
+    let clean = printable(text);
     if width(&clean) <= max {
         return clean;
     }
@@ -178,6 +187,7 @@ mod tests {
         assert_eq!(clip("checkout", 8), "checkout");
         assert_eq!(clip("checkouts", 8), "checkou…");
         assert_eq!(clip("a\u{1b}[31m", 9), "a?[31m");
+        assert_eq!(printable("a\nb\u{202e}c\u{9b}d가"), "a?b?c?d가");
         for columns in 1..12 {
             assert_eq!(width(&cell("한글프로젝트-abc", columns)), columns);
         }

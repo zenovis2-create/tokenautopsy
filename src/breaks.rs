@@ -35,8 +35,10 @@ pub struct Break {
 /// - the result does not depend on the order of `responses`;
 /// - a break is a gap between consecutive responses longer than the lifetime of
 ///   the live cache (one hour if the latest cache-writing response wrote mostly
-///   one-hour tokens, otherwise five minutes), followed by a cache write of at
-///   least `MIN_REBUILD_TOKENS`;
+///   one-hour tokens, otherwise five minutes), after which at least
+///   `MIN_REBUILD_TOKENS` of the earlier context were written again;
+/// - context still served from the cache, a changed model and a context cut to
+///   less than half (compacted or cleared) are not rebuilds, see `rebuilt`;
 /// - rebuilt tokens never exceed what the returning response wrote or what the
 ///   previous one had in context, so per session 0 <= extra cost <= cache-write
 ///   cost;
@@ -61,11 +63,10 @@ pub fn find_breaks(responses: &[Response]) -> Vec<Break> {
     let mut ttl = SHORT_TTL_SECONDS;
     for (n, (at, response)) in timeline.iter().enumerate() {
         let usage = &response.usage;
-        let written = usage.total_cache_write();
         if let Some((previous_at, previous)) = n.checked_sub(1).map(|p| &timeline[p]) {
             let away = at.signed_duration_since(previous_at);
-            if away > chrono::Duration::seconds(ttl) && written >= MIN_REBUILD_TOKENS {
-                let rebuilt = written.min(previous.usage.prompt_tokens());
+            let rebuilt = rebuilt(previous, response);
+            if away > chrono::Duration::seconds(ttl) && rebuilt >= MIN_REBUILD_TOKENS {
                 breaks.push(Break {
                     at: *at,
                     away_seconds: away.num_seconds(),
@@ -76,7 +77,7 @@ pub fn find_breaks(responses: &[Response]) -> Vec<Break> {
                 });
             }
         }
-        if written > 0 {
+        if usage.total_cache_write() > 0 {
             ttl = if usage.cache_write_long > usage.cache_write {
                 LONG_TTL_SECONDS
             } else {
@@ -85,6 +86,22 @@ pub fn find_breaks(responses: &[Response]) -> Vec<Break> {
         }
     }
     breaks
+}
+
+/// Tokens of the previous context that `response` had to write to the cache again.
+///
+/// ensures: 0 when the model changed (each model has its own cache, so the write
+///   was due anyway) or when less than half of the previous context is left (new
+///   history after /compact or /clear); otherwise at most what was written and at
+///   most the part of the previous context that was not read from the cache.
+fn rebuilt(previous: &Response, response: &Response) -> u64 {
+    let before = previous.usage.prompt_tokens();
+    let now = response.usage.prompt_tokens();
+    if !pricing::same_model(&previous.model, &response.model) || now.saturating_mul(2) < before {
+        return 0;
+    }
+    let not_served = before.saturating_sub(response.usage.cache_read);
+    response.usage.total_cache_write().min(not_served)
 }
 
 /// Breaks of a Claude main session; none for subagent logs and Codex.

@@ -28,13 +28,13 @@ instead of being read at the much cheaper read rate.
 ```text
 $ tokenautopsy --demo breaks
 You came back to a cold cache 7 times in sessions active in the last 7 days.
-Estimated extra: $4.98 (24% of known Claude cost).
+Estimated extra: $4.92 (24% of known Claude cost).
 
 WHEN (UTC)       AWAY  CACHE   REBUILT      EXTRA  SESSION   PROJECT
-12-24 05:16   13h 26m     1h      237K      $1.85  7f3c91d2  checkout
-12-23 14:29    3h 11m     1h      168K      $1.31  7f3c91d2  checkout
-12-23 10:03    1h 14m     1h      105K      $0.82  7f3c91d2  checkout
-12-23 05:36       17m     5m      149K      $0.36  b28e60af  dashboard
+12-24 06:11   13h 26m     1h      235K      $1.83  7f3c91d2  checkout
+12-23 15:24    3h 11m     1h      167K      $1.30  7f3c91d2  checkout
+12-23 10:58    1h 14m     1h      104K      $0.81  7f3c91d2  checkout
+12-23 06:31       17m     5m      148K      $0.36  b28e60af  dashboard
 ...
 ```
 
@@ -48,7 +48,7 @@ rank 1 of 5 | claude | 168 responses | 23h 17m from first to last activity
 
 WHERE IT WENT           TOKENS        COST  SHARE
 cache writes              798K       $6.39    43%  #################
-  of which cold cache     510K       $3.98    27%  extra cost of 3 breaks
+  of which cold cache     505K       $3.94    26%  extra cost of 3 breaks
 cache reads              26.1M       $5.22    35%  ##############
 output                    167K       $3.34    22%  #########
 fresh input                669       $0.00    <1%  #
@@ -58,7 +58,8 @@ package-lock.json                  12  11
 cart.ts                             9  4
 payment.ts                          8  2
 ...
-What drove it: rebuilding an expired cache after 3 breaks added 27% of the known cost ($3.98).
+What drove it: rebuilding an expired cache after 3 breaks added 26% of this session's known cost
+($3.94).
 ```
 
 Both examples are shortened output for synthetic data.
@@ -86,15 +87,16 @@ tokenautopsy report --json     # machine-readable report
 tokenautopsy breaks            # what coming back to an expired prompt cache cost
 tokenautopsy autopsy           # why the most expensive session cost that much
 tokenautopsy autopsy 7f3c91d2  # ... or another one, by id prefix or rank
-tokenautopsy report --redact   # neutral project, file and session names, for sharing
+tokenautopsy report --redact   # neutral project, file, session and local model names
 tokenautopsy tui               # interactive terminal dashboard
 tokenautopsy --days 30         # widen the window
 tokenautopsy --demo tui        # try it with synthetic, privacy-safe data
 ```
 
 `--redact` works with every command, JSON and the TUI. It replaces project, file
-and session names with labels such as `project-1` and `file-1.rs`; model names,
-times and amounts stay.
+and session names with labels such as `project-1` and `file-1.rs`, and model
+names without a known price with `model-1`. Names of priced models, times and
+amounts stay.
 
 tokenautopsy automatically reads:
 
@@ -139,14 +141,20 @@ known cost held by the top 3 and top 10 sessions.
 ### How breaks are measured
 
 A break is a gap between two consecutive logged responses of a Claude main
-session that is longer than the live cache's lifetime, followed by a response
-that writes at least 20,000 cache tokens. The gap can include a long-running
-tool, not only time away.
+session that is longer than the live cache's lifetime, after which at least
+20,000 tokens of the earlier context were written to the cache again. The gap can
+include a long-running tool, not only time away. These are not breaks, because
+the write was due anyway or never happened:
+
+- the model changed (each model has its own cache)
+- less than half of the earlier context is left (after `/compact` or `/clear`)
+- the earlier context was still read from the cache
 
 Extra cost = rebuilt tokens x (write rate used - read rate), where rebuilt tokens
-are capped by what the previous response had in context. Subagent logs are
-excluded, Codex is not measured, and a break on an unpriced model is counted with
-unknown cost. Like all totals here, it covers the full session, so some breaks
+are capped by the part of the previous context that was not read from the cache.
+Subagent logs are excluded, Codex is not measured, and a break on an unpriced
+model is counted with unknown cost. The first rebuild of a resumed or forked log
+is not counted, because that log does not hold the response before the gap. Like all totals here, it covers the full session, so some breaks
 can be older than the `--days` window.
 
 ### What is counted
@@ -164,9 +172,11 @@ identified by message id plus request id, across all scanned files:
 
 `scan.duplicate_usage_records` reports how many repeated usage records were
 skipped, and `scan.files_fully_duplicated` how many files held nothing new.
-Version 0.3.0 summed every line and overstated Claude usage.
+Version 0.3.0 and earlier (released as `burnrate`) summed every line and
+overstated Claude usage.
 
-Codex sessions use the last cumulative total in each rollout file. Totals
+Codex sessions use the last cumulative total in each rollout file, priced at the
+first model the file names. Totals
 repeated across forked Codex threads are **not** deduplicated.
 
 ## What it shows
